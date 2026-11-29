@@ -6,7 +6,7 @@ using Chess.Llm;
 namespace Chess.Api.Players;
 
 /// <summary>
-/// An LLM side of one game. A classic side keeps one conversation for the whole game. A per-move style (board, think) opens one
+/// An LLM side of one game. A classic side keeps one conversation for the whole game. A per-move style (board, think, strategy) opens one
 /// conversation for each move from <c>openMoveConversation</c> and disposes of it after the move, retries included (03 §14.2).
 /// A reply counts only when <see cref="MoveNotation.TryResolve"/> maps its move to a legal move. A failed reply gets a corrective
 /// follow-up in the same conversation, up to <paramref name="maxAttempts"/>; after that the side forfeits. There is no fallback move.
@@ -36,7 +36,7 @@ public sealed class LlmChessPlayer : IChessPlayer
         _maxAttempts = maxAttempts;
     }
 
-    /// <summary>A side with one conversation per move, opened by <paramref name="openMoveConversation"/> (board, think).</summary>
+    /// <summary>A side with one conversation per move, opened by <paramref name="openMoveConversation"/> (board, think, strategy).</summary>
     public LlmChessPlayer(PlayerDescriptor descriptor, IPromptStyle style, Func<CancellationToken, Task<ILlmConversation>> openMoveConversation,
         int maxAttempts)
     {
@@ -90,7 +90,7 @@ public sealed class LlmChessPlayer : IChessPlayer
             attempts.Add(attempt);
             if (attempt.Legal)
             {
-                _plan = _style.PlanOf(attempt.RawReply!);
+                _plan = _style.Remember(attempt.RawReply!, _plan, request);
                 return new PlayerMove(attempt.ParsedSan, attempts, Forfeit: false);
             }
 

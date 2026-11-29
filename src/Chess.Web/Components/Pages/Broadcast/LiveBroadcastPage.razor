@@ -49,6 +49,10 @@
             {
                 <div class="bc-card bc-intermission" data-testid="broadcast-intermission" role="status">
                     <h2>@InterludeTitle</h2>
+                    @if (Finished is { } done)
+                    {
+                        <p class="bc-last" data-testid="broadcast-last">Last game: @ResultText(done.Summary)</p>
+                    }
                     <p>@IntermissionLine</p>
                     @if (Countdown is { } left)
                     {
@@ -93,7 +97,7 @@
                     @foreach (var slot in now.Next)
                     {
                         <li>
-                            <span class="bc-time">@LiveBroadcastView.StartLabel(slot.PlannedStart)</span>
+                            <span class="bc-time">@LiveBroadcastView.StartText(now, slot)</span>
                             <span class="bc-name">@SideLabel(slot.White) vs @SideLabel(slot.Black)</span>
                         </li>
                     }
@@ -118,9 +122,6 @@
     /// <summary>The first wait before reconnecting a stream that closed early. It doubles up to <see cref="MaxReconnectDelay"/>.</summary>
     private static readonly TimeSpan MaxReconnectDelay = TimeSpan.FromSeconds(30);
 
-    /// <summary>The replay pace when the schedule sends none: one move every three seconds.</summary>
-    private const int DefaultMoveDelayMs = 3000;
-
     /// <summary>The <c>?theme=</c> option: <c>light</c> for a light background, anything else is the dark default.</summary>
     [Parameter, SupplyParameterFromQuery(Name = "theme")]
     public string? Theme { get; set; }
@@ -144,10 +145,6 @@
     [Parameter]
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>How long a replay's final position stays on the board before the next stored game starts.</summary>
-    [Parameter]
-    public TimeSpan ReplayHold { get; set; } = TimeSpan.FromSeconds(10);
-
     /// <summary>The clock of the header, the countdown and the start times. The system clock unless a test sets one.</summary>
     [Parameter]
     public TimeProvider? Clock { get; set; }
@@ -166,24 +163,17 @@
 
     /// <summary>True once the queue has been read, even when the read failed. A replay waits for it, so an empty queue is never assumed.</summary>
     private bool _queueKnown;
-    private PacingProfile? _pacing;
 
-    /// <summary>The replay loop while the queue is empty. Null when no replay is wanted or the API gave none.</summary>
-    private CancellationTokenSource? _replays;
-
-    /// <summary>True while a stored game is on the board, so the game header and status say it is a replay.</summary>
-    private bool _replaying;
-
-    private Guid? _lastReplay;
+    /// <summary>The game that finished last, shown between games. Null while a game is on air or none has been read.</summary>
+    private GameDetailDto? _last;
+    private bool _lastLoading;
 
     private TimeProvider Time => Clock ?? TimeProvider.System;
 
     private bool IsLight => string.Equals(Theme, "light", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>A request or a replay is on the board, so the intermission card must not cover it.</summary>
-    // A replay counts once its game is on the board (_replaying), not when its loop starts looking for one: the loop may find
-    // none, and hiding the intermission meanwhile made it flicker.
-    private bool ShowsRequestOrReplay => _replaying || _queue?.Playing?.GameId is not null;
+    /// <summary>A viewer's request is on the board, so the intermission card must not cover it.</summary>
+    private bool ShowsRequestOrReplay => _queue?.Playing?.GameId is not null;
 
     private string ThemeClass => IsLight ? "bc-light" : "bc-dark";
 
@@ -191,48 +181,53 @@
 
     private LiveBroadcastClient Broadcast => _broadcast ??= new LiveBroadcastClient(HttpClients.CreateClient(ArenaClientName));
 
-    private IReadOnlyList<MoveRow> MoveTail => _live is null || UpNext is not null ? [] : LiveBroadcastView.MoveTail(_live.Moves);
+    private IReadOnlyList<MoveRow> MoveTail => Finished is { } done ? LiveBroadcastView.MoveTail(done.Moves) : _live is null || UpNext is not null ? [] : LiveBroadcastView.MoveTail(_live.Moves);
 
     private bool InIntermission => _now is { Current: null, Notice: null } && !ShowsRequestOrReplay;
 
-    /// <summary>Between games the board is already set up for the next one, with its players.</summary>
+    /// <summary>Between games: the game that just finished, which stays on the board with its result.</summary>
+    private GameDetailDto? Finished => InIntermission ? _last : null;
+
+    /// <summary>Between games with nothing finished to show, the board is set up for the next game.</summary>
     private LiveSlot? UpNext => InIntermission && _now is { Next.Count: > 0 } now ? now.Next[0] : null;
 
-    private PlayerSpec? ShownBlack => UpNext?.Black ?? _live?.Summary.Black;
+    private PlayerSpec? ShownBlack => Finished?.Summary.Black ?? UpNext?.Black ?? _live?.Summary.Black;
 
-    private PlayerSpec? ShownWhite => UpNext?.White ?? _live?.Summary.White;
+    private PlayerSpec? ShownWhite => Finished?.Summary.White ?? UpNext?.White ?? _live?.Summary.White;
 
     private string? Countdown
     {
         get
         {
-            if (UpNext is not { } next)
+            if (_now is not { Status: "running", Next.Count: > 0 } now || !InIntermission)
             {
                 return null;
             }
 
-            return LiveBroadcastView.CountdownText(next.PlannedStart - Time.GetUtcNow());
+            return LiveBroadcastView.CountdownText(now.Next[0].PlannedStart - Time.GetUtcNow());
         }
     }
 
-    private string BoardFen => UpNext is not null ? LiveGame.StartFen : _live?.CurrentFen ?? LiveGame.StartFen;
+    private string BoardFen => Finished?.CurrentFen ?? (UpNext is not null ? LiveGame.StartFen : _live?.CurrentFen ?? LiveGame.StartFen);
 
     /// <summary>The square pair of the last move, drawn as the board highlight.</summary>
-    private BoardMove? LastMove => UpNext is null && _live is { Moves.Count: > 0 } live
-        ? LiveBoardHighlight.Of(live.Moves.Count > 1 ? live.Moves[^2].FenAfter : LiveGame.StartFen, live.Moves[^1].FenAfter, live.Moves[^1].San)
-        : null;
+    private BoardMove? LastMove => Finished is { Moves.Count: > 0 } done
+        ? LiveBoardHighlight.Of(done.Moves.Count > 1 ? done.Moves[^2].FenAfter : done.StartFen, done.Moves[^1].FenAfter, done.Moves[^1].San)
+        : UpNext is null && _live is { Moves.Count: > 0 } live
+            ? LiveBoardHighlight.Of(live.Moves.Count > 1 ? live.Moves[^2].FenAfter : LiveGame.StartFen, live.Moves[^1].FenAfter, live.Moves[^1].San)
+            : null;
 
     private string LinkText => _now is null && _linkError is null ? "Connecting to the arena…" : "Reconnecting to the arena…";
 
-    private string? ThinkingSide => !_replaying && _live is { Outcome: null, Thinking: { } t } ? (t.Ply % 2 == 1 ? "white" : "black") : null;
+    private string? ThinkingSide => _now?.Current is not null && _live is { Outcome: null, Thinking: { } t } ? (t.Ply % 2 == 1 ? "white" : "black") : null;
 
     private string StatusLine
     {
         get
         {
-            if (_replaying)
+            if (Finished is { } done)
             {
-                return "Replay of a past game";
+                return $"Last game: {ResultText(done.Summary)}";
             }
 
             var line = _live switch
@@ -242,8 +237,13 @@
                 { Thinking: { } thinking } => $"Move {(thinking.Ply + 1) / 2} · {ModelName(thinking.ModelId)} is thinking…",
                 _ => "Game in progress.",
             };
-            return LiveRequestView.RequestedBy(_queue, _live?.GameId) is { } payer && line.Length > 0
-                ? $"Requested by {payer} · {line}"
+            if (LiveRequestView.RequestedBy(_queue, _live?.GameId) is { } payer && line.Length > 0)
+            {
+                return $"Requested by {payer} · {line}";
+            }
+
+            return line.Length == 0 && _queue is { Queued: [{ } waiting, ..] }
+                ? $"Requested by {waiting.PayerDisplay} · waiting in the queue."
                 : line;
         }
     }
@@ -263,7 +263,7 @@
             if (_now is { Next.Count: > 0 } now)
             {
                 var next = now.Next[0];
-                return $"Next game at {LiveBroadcastView.StartLabel(next.PlannedStart)}: {SideLabel(next.White)} vs {SideLabel(next.Black)}.";
+                return $"Next game at {LiveBroadcastView.StartText(now, next)}: {SideLabel(next.White)} vs {SideLabel(next.Black)}.";
             }
 
             return _now?.Status switch
@@ -543,27 +543,6 @@
         }
     }
 
-    /// <summary>Reads the pace of the running schedule, which the replays use.</summary>
-    private async Task RefreshScheduleAsync(CancellationToken ct)
-    {
-        try
-        {
-            using var bounded = Bounded(ct);
-            var schedules = await Broadcast.GetSchedulesAsync(bounded.Token);
-            var active = schedules.FirstOrDefault(schedule => schedule.Status is "running" or "paused");
-            await InvokeAsync(() =>
-            {
-                _pacing = active?.Pacing;
-                StateHasChanged();
-            });
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            // The replays keep the pace they had, or the default.
-            Log.LogDebug(ex, "Reading the schedules failed.");
-        }
-    }
-
     /// <summary>
     /// Reads the request queue on every poll. An API without requests answers an error, which leaves the queue null, so
     /// nothing is shown and nothing is logged as a failure of the stage.
@@ -603,111 +582,63 @@
     }
 
     /// <summary>
-    /// Starts or stops the replay loop from the state the page has: a replay runs only while the broadcast is running, no
-    /// game is scheduled after this one, and nothing is queued or playing (03 §15.6). Before a scheduled game the
-    /// intermission card with its countdown is shown instead, so a replay never covers it. Runs on the render thread.
+    /// Between games the page shows the game that just finished (its final position, players and result) with the next game
+    /// planned. The finished game is read once per intermission, and dropped as soon as the next game is on air.
     /// </summary>
     private void Reconcile()
     {
-        var replayWanted = _queueKnown
-            && _now is { Status: "running", Current: null, Next: { Count: 0 } }
-            && !LiveRequestView.HasWaiting(_queue);
-        if (!replayWanted)
+        if (_now?.Current is not null)
         {
-            StopReplays();
-        }
-        else if (_replays is null)
-        {
-            var replays = new CancellationTokenSource();
-            _replays = replays;
-            _ = Observe(PlayReplaysAsync(replays), "the replays");
-        }
-    }
-
-    private void StopReplays()
-    {
-        if (_replays is null)
-        {
+            _last = null;
             return;
         }
 
-        _replays.Cancel();
-        _replays = null;
-        _replaying = false;
+        if (_queueKnown && _last is null && !_lastLoading && InIntermission)
+        {
+            _lastLoading = true;
+            _ = LoadLastGameAsync();
+        }
     }
 
-    /// <summary>
-    /// Plays stored games one after another at the broadcast's move pace, holding each final position for
-    /// <see cref="ReplayHold"/>. The stored games come from the finished list, the best-rated pick first. With none to play
-    /// the loop ends and the intermission shows.
-    /// </summary>
-    private async Task PlayReplaysAsync(CancellationTokenSource replays)
+    private async Task LoadLastGameAsync()
     {
-        var ct = replays.Token;
         try
         {
-            // The pace comes from the schedule: read it before the first replay.
-            await RefreshScheduleAsync(ct);
-            while (!ct.IsCancellationRequested)
+            var recent = await Api.GetGamesAsync(1, 5, null, "finished", _lifetime.Token);
+            var pick = recent.Items.FirstOrDefault(game => game.State == "finished" && game.PlyCount > 0);
+            if (pick is null)
             {
-                var recent = await Api.GetGamesAsync(1, ReplayPicker.Pool, null, "finished", ct);
-                var pick = ReplayPicker.Pick(recent.Items, _leaderboard, _lastReplay);
-                if (pick is null)
-                {
-                    return;
-                }
-
-                var game = await Api.GetGameAsync(pick.Id, ct);
-                _lastReplay = pick.Id;
-                await InvokeAsync(() => ShowReplay(replays, game, 0));
-                for (var ply = 1; ply <= game.Moves.Count; ply++)
-                {
-                    await Task.Delay(MovePace, ct);
-                    await InvokeAsync(() => ShowReplay(replays, game, ply));
-                }
-
-                await Task.Delay(ReplayHold, ct);
+                return;
             }
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            // A replay is optional: without one the broadcast shows its intermission card. A timeout of the HttpClient is
-            // a TaskCanceledException and ends the loop the same way.
-            Log.LogDebug(ex, "The replays stopped.");
-        }
-        catch (Exception) when (ct.IsCancellationRequested)
-        {
-            // The queue or the schedule moved on, or the page has gone.
-        }
-        finally
-        {
+
+            var game = await Api.GetGameAsync(pick.Id, _lifetime.Token);
             await InvokeAsync(() =>
             {
-                if (ReferenceEquals(_replays, replays))
+                if (_now?.Current is null)
                 {
-                    _replays = null;
-                    _replaying = false;
+                    _last = game;
                     StateHasChanged();
                 }
             });
         }
-    }
-
-    /// <summary>Runs on the render thread. Shows the stored game after <paramref name="ply"/> plies, unless its loop has been stopped.</summary>
-    private void ShowReplay(CancellationTokenSource replays, GameDetailDto game, int ply)
-    {
-        if (replays.IsCancellationRequested || !ReferenceEquals(_replays, replays))
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
-            return;
+            // The last game is optional: without it the intermission shows the next game only.
         }
-
-        _replaying = true;
-        _live = new LiveGame(game.Summary);
-        _live.Load(ReplayPicker.UpTo(game, ply));
-        StateHasChanged();
+        finally
+        {
+            _lastLoading = false;
+        }
     }
 
-    private TimeSpan MovePace => TimeSpan.FromMilliseconds(_pacing?.MoveDelayMs ?? DefaultMoveDelayMs);
+    private string ResultText(GameSummaryDto game) => game.Result switch
+    {
+        "1-0" => $"{SideLabel(game.White)} won (1-0)",
+        "0-1" => $"{SideLabel(game.Black)} won (0-1)",
+        "1/2-1/2" => "Draw (½-½)",
+        _ => game.Result,
+    };
+    private string PlayerName(PlayerSpec? player) => player is null ? "—" : ModelName(player.ModelId);
 
     /// <summary>The name of a side on the board, with its reasoning effort after a dot when the model has one.</summary>
     private string SideLabel(PlayerSpec? player)
@@ -722,7 +653,9 @@
         return id.Effort is null ? name : $"{name} · {id.Effort}";
     }
 
-    private string ModelName(string modelId) => _models.FirstOrDefault(model => model.Id == modelId)?.DisplayName ?? modelId;
+    // The stage names the model and never its provider: the streamer says who supplies it.
+    private string ModelName(string modelId) =>
+        LiveBroadcastView.WithoutProvider(_models.FirstOrDefault(model => model.Id == modelId)?.DisplayName ?? modelId);
 
     private string ColourOf(string? modelId) =>
         modelId is null ? "transparent" : LiveBroadcastView.Colour(modelId, _modelIds, IsLight);
@@ -732,6 +665,5 @@
         // Cancel only: disposing a source a reader may still hold a token from can throw in those readers.
         _lifetime.Cancel();
         _follow?.Cancel();
-        _replays?.Cancel();
     }
 }

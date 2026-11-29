@@ -50,3 +50,83 @@
     align-items: center;
     gap: var(--space-2);
 }
+
+.plan-preview-pace {
+    margin: 0 0 var(--space-2);
+}
+
+.plan-preview .num {
+    text-align: right;
+}
+
+/* The broadcast list and the games under a row fit the screen: no scroll box, text wraps, columns have set shares. */
+.plan-fit {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.plan-fit table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.plan-fit :is(th, td) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+}
+
+.plan-schedules .col-name { width: 15%; }
+.plan-schedules .col-status { width: 8%; }
+.plan-schedules .col-window { width: 14%; }
+.plan-schedules .col-games { width: 7%; }
+.plan-schedules .col-estimate { width: 35%; }
+.plan-schedules .col-actions { width: 21%; }
+
+.plan-estimate-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.85em;
+}
+
+.plan-estimate-list li + li {
+    margin-top: 2px;
+}
+
+.plan-estimate-total {
+    font-weight: 600;
+}
+
+.plan-preview th:first-child,
+.plan-preview td:first-child {
+    width: 3em;
+}
+
+/* A flex cell would leave the table's column grid: the buttons of a row sit inline in the cell and wrap there. */
+.plan-fit .plan-row-actions {
+    display: table-cell;
+}
+
+.plan-fit .plan-row-actions > * {
+    margin: 0 var(--space-2) var(--space-2) 0;
+}
+
+.plan-preview-total {
+    margin: 0 0 var(--space-3);
+}
+
+.plan-preview-heading {
+    margin: var(--space-3) 0 var(--space-2);
+    font-size: 1rem;
+}
+
+.plan-preview-note {
+    margin: var(--space-2) 0 0;
+    font-size: 0.85em;
+}
+
+.plan-preview .num {
+    text-align: right;
+}

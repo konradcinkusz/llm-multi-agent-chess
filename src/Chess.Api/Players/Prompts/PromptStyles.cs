@@ -13,7 +13,8 @@ public static class PromptStyles
 {
     public const string DefaultId = "classic";
 
-    public static IReadOnlyList<IPromptStyle> All { get; } = [new ClassicPromptStyle(), new BoardPromptStyle(), new ThinkPromptStyle()];
+    public static IReadOnlyList<IPromptStyle> All { get; } = [new ClassicPromptStyle(), new BoardPromptStyle(), new ThinkPromptStyle(),
+        new StrategyPromptStyle()];
 
     public static IPromptStyle Classic => All[0];
 

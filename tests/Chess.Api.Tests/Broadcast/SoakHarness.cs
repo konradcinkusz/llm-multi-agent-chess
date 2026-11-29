@@ -173,7 +173,36 @@ internal sealed class SoakHarness : IAsyncDisposable
         return id;
     }
 
-    public Task StartRunnerAsync() => Runner.StartAsync(CancellationToken.None);
+    public async Task StartRunnerAsync()
+    {
+        await Runner.StartAsync(CancellationToken.None);
+        await ResumePausedAsync();
+    }
+
+    /// <summary>Resumes every schedule that start-up recovery paused, as the owner's Resume does.</summary>
+    private async Task ResumePausedAsync()
+    {
+        List<Guid> paused;
+        for (var i = 0; i < 500; i++)
+        {
+            await using (var db = await Factory.CreateDbContextAsync())
+            {
+                paused = await db.BroadcastSchedules.Where(s => s.Status == ScheduleStatus.Paused).Select(s => s.Id).ToListAsync();
+            }
+
+            if (paused.Count > 0)
+            {
+                foreach (var id in paused)
+                {
+                    await Controller.ResumeAsync(id, CancellationToken.None);
+                }
+
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+    }
 
     /// <summary>
     /// A process restart in the middle of the day: the runner stops, the games it left unfinished are closed as

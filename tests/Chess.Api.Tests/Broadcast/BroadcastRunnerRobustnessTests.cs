@@ -131,7 +131,7 @@ public class BroadcastRunnerRobustnessTests
     }
 
     [Fact]
-    public async Task The_pending_slots_and_the_end_are_re_timed_while_the_day_plays()
+    public async Task The_pending_slots_and_the_end_are_re_timed_by_the_length_of_the_games_played()
     {
         await using var h = new RunnerHarness();
         var id = await h.SeedScheduleAsync(ScheduleStatus.Running, MoveDelayMs, GapSeconds,
@@ -146,7 +146,11 @@ public class BroadcastRunnerRobustnessTests
         var gap = TimeSpan.FromSeconds(GapSeconds);
         Assert.Equal(first.FinishedAt, slots[0].PlannedEnd);
         Assert.Equal(first.FinishedAt + gap, slots[1].PlannedStart);
-        Assert.Equal(slots[1].PlannedStart + TimeSpan.FromHours(1) + gap, slots[2].PlannedStart);
+        // The games still to play are laid out as long as the first one really took, not at the planned hour.
+        var played = first.FinishedAt!.Value - first.StartedAt!.Value;
+        Assert.True(played > TimeSpan.Zero && played < TimeSpan.FromHours(1), "the first game took less than the planned hour");
+        Assert.Equal(played, slots[1].PlannedEnd - slots[1].PlannedStart);
+        Assert.Equal(slots[1].PlannedEnd + gap, slots[2].PlannedStart);
         Assert.Equal(slots[2].PlannedEnd, await EndsAtAsync(h, id));
         Assert.True(await EndsAtAsync(h, id) < RunnerHarness.Start.AddHours(24), "the end moved from the original window");
     }

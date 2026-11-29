@@ -10,6 +10,10 @@ Everything merged to `main` since 0.1.0, and the work of the session branch that
 
 ### Added
 
+- **The `strategy` prompt style.** As `board`, plus notes the model writes for itself and reads on its next move: a long-term
+  strategy, a plan of its next moves, the reply it expected and the threats to watch, with the opponent's actual last move and
+  its last four earlier plans. The other styles are unchanged, and so are their versions (ADR-018).
+- **README.** New *What you get*, *How it works*, *Configuration* and *API* sections; MIT license year corrected to 2026.
 - **Live game transparency.** The gateway reports tokens, reasoning and AI credits from the SDK, and the runner stores and
   streams every attempt with its usage and a rejection kind. The live page shows player bars, whose turn it is, a move table, the
   engine log, a game summary and model prices. The replay page shows the same for stored games.

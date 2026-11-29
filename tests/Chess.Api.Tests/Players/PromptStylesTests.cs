@@ -38,9 +38,9 @@ public class PromptStylesTests
     [Fact]
     public void TheStylesAreListedClassicFirstAndEachHasItsOwnVersion()
     {
-        Assert.Equal(["classic", "board", "think"], PromptStyles.All.Select(s => s.Id));
+        Assert.Equal(["classic", "board", "think", "strategy"], PromptStyles.All.Select(s => s.Id));
         var versions = PromptStyles.All.Select(PromptStyles.VersionOf).ToList();
-        Assert.Equal(3, versions.Distinct().Count());
+        Assert.Equal(4, versions.Distinct().Count());
         Assert.All(versions, v => Assert.Matches("^sha256:[0-9a-f]{12}$", v));
     }
 
@@ -157,6 +157,86 @@ public class PromptStylesTests
         Assert.StartsWith("'Qxf7' is not a legal move.\nLegal moves: e4, Nf3\n", text, StringComparison.Ordinal);
         Assert.Contains("`Plan: <one sentence>`", text);
         Assert.Contains("`Move: <SAN>`", text);
+    }
+
+    [Fact]
+    public void TheStrategyPromptAsksForTheFiveLinesAndGivesNoEngineHelp()
+    {
+        var strategy = PromptStyles.Find("strategy")!;
+        var history = new[] { "e4", "e5", "Nf3" };
+        var request = PlayerTestData.RequestFor(PlayerTestData.FenAfter(history), history);
+
+        var prompt = strategy.Build(request, plan: null);
+
+        Assert.DoesNotContain("Your notes from move", prompt);
+        Assert.DoesNotContain("Your opponent's last move", prompt);
+        Assert.Contains("Game (PGN moves): 1. e4 e5 2. Nf3", prompt);
+        Assert.Single(prompt.Split('\n'), line => line.StartsWith("Legal moves:", StringComparison.Ordinal));
+        foreach (var label in new[] { "`Strategy: ", "`Plan: ", "`Expect: ", "`Watch: ", "`Move: <SAN>`" })
+        {
+            Assert.Contains(label, prompt);
+            Assert.Contains(label, strategy.Corrective("Qxf7", ["e4", "Nf3"]));
+        }
+
+        Assert.DoesNotContain("hanging", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("best", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("'Qxf7' is not a legal move.\nLegal moves: e4, Nf3\n", strategy.Corrective("Qxf7", ["e4", "Nf3"]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheStrategyNotesAreNumberedByTheMoveAndReadPastMarkdown()
+    {
+        var strategy = PromptStyles.Find("strategy")!;
+        var history = new[] { "e4", "e5", "Nf3" };
+        var request = PlayerTestData.RequestFor(PlayerTestData.FenAfter(history), history);
+
+        var notes = strategy.Remember("**Strategy:** attack the king\n- Plan: Nc6, Nf6\nExpect: **Bc4**\nMove: Nc6", previous: null, request);
+
+        Assert.Equal("Your notes from move 2:\nStrategy: attack the king\nPlan: Nc6, Nf6\nExpect: Bc4", notes);
+        Assert.Equal("Nc6", strategy.MoveText("Strategy: x\nMove: Nc6"));
+    }
+
+    [Fact]
+    public void AStrategyReplyWithNoNotesKeepsTheNotesItHad()
+    {
+        var strategy = PromptStyles.Find("strategy")!;
+        var request = PlayerTestData.StartRequest();
+        var notes = strategy.Remember("Strategy: hold the centre\nPlan: e4, d4\nMove: e4", previous: null, request);
+
+        Assert.Equal(notes, strategy.Remember("Move: d4", notes, request));
+        Assert.Null(strategy.Remember("e4", previous: null, request));
+    }
+
+    [Fact]
+    public void TheStrategyNotesAreCappedAndKeepFourEarlierPlans()
+    {
+        var strategy = PromptStyles.Find("strategy")!;
+        var request = PlayerTestData.StartRequest();
+        var overlong = new string('x', 400);
+
+        string? notes = null;
+        for (var move = 1; move <= 7; move++)
+        {
+            notes = strategy.Remember($"Strategy: {overlong}\nPlan: plan {move} {overlong}\nMove: e4", notes, request);
+        }
+
+        var lines = notes!.Split('\n');
+        Assert.Equal(StrategyPromptStyle.FieldLimit, lines[1].Length - "Strategy: ".Length);
+        Assert.Equal(StrategyPromptStyle.FieldLimit, lines[2].Length - "Plan: ".Length);
+        var journal = lines.SkipWhile(line => line != "Your earlier plans, newest first:").Skip(1).ToList();
+        Assert.Equal(StrategyPromptStyle.JournalEntries, journal.Count);
+        Assert.StartsWith("- move 1: plan 6 ", journal[0], StringComparison.Ordinal);
+        Assert.StartsWith("- move 1: plan 3 ", journal[^1], StringComparison.Ordinal);
+        Assert.All(journal, line => Assert.Equal("- move 1: ".Length + StrategyPromptStyle.JournalEntryLimit, line.Length));
+    }
+
+    [Fact]
+    public void TheOtherStylesCarryOnlyThePlanOfTheReply()
+    {
+        var think = PromptStyles.Find("think")!;
+
+        Assert.Equal("castle", think.Remember("Plan: castle\nMove: O-O", previous: "develop", PlayerTestData.StartRequest()));
+        Assert.Null(PromptStyles.Classic.Remember("e4", previous: null, PlayerTestData.StartRequest()));
     }
 
     [Fact]
