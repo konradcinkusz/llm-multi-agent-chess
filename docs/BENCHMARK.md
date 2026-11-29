@@ -9,7 +9,7 @@ This works for three kinds of candidate:
 - a **Copilot model**, e.g. `claude-sonnet-4.5`;
 - a **variant** with a reasoning effort, `<model>@<effort>`, e.g. `claude-sonnet-4.5@medium`. Each effort is ranked as
   its own player;
-- a **prompt style**, `~<style>`, e.g. `fake-a~think`: the same player under another prompt (`classic`, `board` or `think`).
+- a **prompt style**, `~<style>`, e.g. `fake-a~think`: the same player under another prompt (`classic`, `board`, `think` or `strategy`).
   Each style is its own player. Section 8 covers styled candidates and opponents.
 - **your own model** behind an OpenAI-compatible or Azure endpoint (vLLM, Ollama, LM Studio, a fine-tuned deployment).
   See [Your own model](#your-own-model).
@@ -285,7 +285,7 @@ The API refuses a request from another website, so a page in your browser cannot
 
 ## 8. Prompt styles: candidates and opponents
 
-A player id may carry a prompt style after its effort: `model[@effort][~style]`. The three styles, what each one sends and
+A player id may carry a prompt style after its effort: `model[@effort][~style]`. The four styles, what each one sends and
 what each one costs are in the [README](../README.md#prompt-styles). A styled player is its own player in the ranking, rated
 on the same scale as every other one ([RATING.md §1](RATING.md#1-what-counts-as-a-game)).
 
@@ -302,7 +302,7 @@ On the fake profile a `fake-a~think` candidate therefore played `fake-b` and `ra
 To find out whether a style helps, compare it on the same field:
 
 1. **A tournament with the styles.** On the Tournaments page, tick the models and the style chips (Classic, Board, Think, then
-   move): every chosen model plays every chosen style, round robin. Over the API, list the full ids:
+   move, Strategy notes): every chosen model plays every chosen style, round robin. Over the API, list the full ids:
    `POST /api/tournaments` with `"models": ["fake-a", "fake-a~think"]`.
 2. **The Results page.** The **Prompt styles compared** section appears once a model has played under two styles. For each
    style it gives the rating with its 95 % interval, the games, legality, move quality (when Stockfish data exists) and the
@@ -330,6 +330,7 @@ curl -s http://127.0.0.1:5080/api/prompt-styles | jq -r '.[] | [.id, .version, .
 classic	sha256:9b00ea00ef62	false
 board	sha256:3548a18e635a	true
 think	sha256:7283339d2a04	true
+strategy	sha256:e49d71388d92	true
 ```
 
 **Ids the API refuses.** `fake-a~classic` names the default style, `fake-a~nope` names no style, and `random` takes no style.
@@ -345,7 +346,7 @@ curl -s -X POST http://127.0.0.1:5080/api/games -H 'Content-Type: application/js
 
 ```text
 The white player: 'fake-a~classic' names the default style: write the plain id, fake-a.
-The white player: 'nope' is not a prompt style. The styles are: classic, board, think.
+The white player: 'nope' is not a prompt style. The styles are: classic, board, think, strategy.
 The white random player's model must be 'random'.
 ```
 
@@ -435,6 +436,30 @@ fake-b	58	97	13
 `think` writes about three times the output tokens of `classic` here (43 against 13). It also reads more input, because its
 prompt carries the board and the whole game in PGN, and each move starts a new conversation. `board` has the same prompt, so
 its input grows with the game.
+
+A `strategy` game on a fresh fake profile (`fake-a~strategy` against `fake-b`, started like the `think` game above) gave:
+
+```text
+fake-a~strategy	59	493	71
+fake-b	58	97	13
+```
+
+Its prompt carries the notes of the last move, so it reads more input than `think`, and its reply has five lines, so it writes
+more output (71 against 43). From the third move of that game, the prompt opened like this:
+
+```text
+You are playing a game of chess. It is White to move.
+Your notes from move 2:
+Strategy: keep the pieces coordinated.
+Plan: play c4, then choose again from the legal moves.
+Expect: any legal reply.
+Watch: nothing in particular.
+Your earlier plans, newest first:
+- move 1: play a3, then choose again from the legal moves.
+Your opponent's last move: Na6
+Position (FEN): r1bqkbnr/p1pppppp/np6/8/2P5/P7/1P1PPPPP/RNBQKBNR w KQkq - 1 3
+…
+```
 
 **A tournament with two styles.**
 

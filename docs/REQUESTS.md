@@ -159,7 +159,7 @@ Run it yourself during a live stream before the first paid game.
 
 A game's **expected cost** is the cost of each side, estimated for 40 moves a side: the tokens a move takes, from the player's stored
 history, then the model's, then the prompt style's assumption (classic 700 in and 300 out, board 1 600 in and 300 out, think 2 000
-in and 900 out, per move), priced at the model's token prices.
+in and 900 out, strategy 2 400 in and 1 200 out, per move), priced at the model's token prices.
 
 ```text
 needed = (white + black) × SafetyFactor / (1 − FeeShare)
@@ -207,7 +207,7 @@ prices (see the status above), so this text, with your menu codes and per-side p
 is the only place a viewer learns them.
 
 > **Pay to choose a game.** Send a Super Chat whose message is `!g <white> vs <black> [style]`, for example `!g an vs oa think`.
-> Each side is a code from the price menu. The style is optional: `classic`, `board` or `think`.
+> Each side is a code from the price menu. The style is optional: `classic`, `board`, `think` or `strategy`.
 >
 > **Prices** are set by the matchup. They are the tiers of the menu (by default $1 to $50), and each one is shown beside its code. A matchup
 > above the largest tier is not offered.
@@ -245,7 +245,7 @@ curl -sS http://127.0.0.1:5080/api/requests/menu
 ```
 
 ```json
-{"items":[{"code":"fa","playerId":"fake-a","label":"fake-a","estimatedUsdPerSide":0.00076},{"code":"fb","playerId":"fake-b","label":"fake-b","estimatedUsdPerSide":0.00076},{"code":"fah","playerId":"fake-a@high","label":"fake-a@high","estimatedUsdPerSide":0.00076}],"styles":["classic","board","think"],"tiersUsd":[1,2,5,10,20,50],"feeShare":0.3,"commandHelp":"!g <white> vs <black> [style], for example !g c1 vs d3 think"}
+{"items":[{"code":"fa","playerId":"fake-a","label":"fake-a","estimatedUsdPerSide":0.00076},{"code":"fb","playerId":"fake-b","label":"fake-b","estimatedUsdPerSide":0.00076},{"code":"fah","playerId":"fake-a@high","label":"fake-a@high","estimatedUsdPerSide":0.00076}],"styles":["classic","board","think","strategy"],"tiersUsd":[1,2,5,10,20,50],"feeShare":0.3,"commandHelp":"!g <white> vs <black> [style], for example !g c1 vs d3 think"}
 ```
 
 ### 2. The quote

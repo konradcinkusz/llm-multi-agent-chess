@@ -86,8 +86,8 @@ public sealed class PromptStyleEndpointTests(FakeGatewayApp app) : IClassFixture
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var styles = (await response.Content.ReadFromJsonAsync<List<PromptStyleDto>>())!;
-        Assert.Equal(["classic", "board", "think"], styles.Select(s => s.Id));
-        Assert.Equal([false, true, true], styles.Select(s => s.PerMoveConversation));
+        Assert.Equal(["classic", "board", "think", "strategy"], styles.Select(s => s.Id));
+        Assert.Equal([false, true, true, true], styles.Select(s => s.PerMoveConversation));
         Assert.Equal(PromptStyles.All.Select(PromptStyles.VersionOf), styles.Select(s => s.Version));
         Assert.Equal("sha256:9b00ea00ef62", styles[0].Version);
     }
