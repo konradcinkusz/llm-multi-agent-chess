@@ -4,8 +4,8 @@ using Microsoft.Extensions.Options;
 
 namespace Chess.Api.Anthropic;
 
-/// <summary>A model the Anthropic API lists for a key: its id and display name.</summary>
-public sealed record AnthropicModel(string Id, string DisplayName);
+/// <summary>A model the Anthropic API lists for a key: its id, its display name and the reasoning efforts it accepts (none when it takes no effort).</summary>
+public sealed record AnthropicModel(string Id, string DisplayName, IReadOnlyList<string>? Efforts = null);
 
 /// <summary>The key was not accepted by the Anthropic API (401 or 403).</summary>
 public sealed class AnthropicKeyRejectedException : Exception
@@ -84,6 +84,27 @@ public sealed class AnthropicModelDiscovery(IHttpClientFactory httpClients, IOpt
         return models;
     }
 
+    /// <summary>
+    /// The efforts of a model: the keys under <c>capabilities.effort</c> whose entry says <c>supported</c>, in the order the API
+    /// lists them (low to max). Null when the model takes no effort or the API says nothing about it.
+    /// </summary>
+    private static IReadOnlyList<string>? EffortsOf(JsonElement model)
+    {
+        if (!model.TryGetProperty("capabilities", out var capabilities) || capabilities.ValueKind != JsonValueKind.Object
+            || !capabilities.TryGetProperty("effort", out var effort) || effort.ValueKind != JsonValueKind.Object
+            || !effort.TryGetProperty("supported", out var supported) || supported.ValueKind != JsonValueKind.True)
+        {
+            return null;
+        }
+
+        var levels = effort.EnumerateObject()
+            .Where(level => level.Value.ValueKind == JsonValueKind.Object
+                && level.Value.TryGetProperty("supported", out var on) && on.ValueKind == JsonValueKind.True)
+            .Select(level => level.Name)
+            .ToList();
+        return levels.Count == 0 ? null : levels;
+    }
+
     /// <summary>Reads one page of <c>/v1/models</c>: the models, whether more follow, and the id to continue after.</summary>
     public static (IReadOnlyList<AnthropicModel> Models, bool HasMore, string? LastId) Parse(JsonElement root)
     {
@@ -95,7 +116,7 @@ public sealed class AnthropicModelDiscovery(IHttpClientFactory httpClients, IOpt
                 if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) && id.GetString() is { Length: > 0 } modelId)
                 {
                     var name = item.TryGetProperty("display_name", out var display) ? display.GetString() : null;
-                    models.Add(new AnthropicModel(modelId, string.IsNullOrWhiteSpace(name) ? modelId : name));
+                    models.Add(new AnthropicModel(modelId, string.IsNullOrWhiteSpace(name) ? modelId : name, EffortsOf(item)));
                 }
             }
         }

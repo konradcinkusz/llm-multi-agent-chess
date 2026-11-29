@@ -9,6 +9,23 @@ namespace Chess.Web.Components.Pages.Broadcast;
 /// </summary>
 public static class LiveBroadcastView
 {
+    /// <summary>The provider marks the model list adds to a display name, so a model reads the same twice in a list: " (Anthropic API)".</summary>
+    private static readonly string[] ProviderMarks = [" (Anthropic API)"];
+
+    /// <summary>A model's display name without the mark of the provider that supplies it. The stage shows the model, not the provider.</summary>
+    public static string WithoutProvider(string displayName)
+    {
+        foreach (var mark in ProviderMarks)
+        {
+            if (displayName.EndsWith(mark, StringComparison.Ordinal))
+            {
+                return displayName[..^mark.Length];
+            }
+        }
+
+        return displayName;
+    }
+
     /// <summary>How many full moves the move tail shows.</summary>
     public const int MoveTailRows = 6;
 
@@ -36,19 +53,33 @@ public static class LiveBroadcastView
             : left.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>
+    /// Whether the start time of a slot in <c>Next</c> is worth showing. Until a game has finished, the times are only the
+    /// planner's guess (80 plies at 44 s a game), so they are unknown, except for the game that is about to start. Once a game
+    /// before the first one still to play has finished, the times follow what really happened (docs/BROADCAST.md, timing model).
+    /// </summary>
+    public static bool StartKnown(LiveNowNext now, LiveSlot slot)
+    {
+        var firstIndex = now.Current?.Index ?? now.Next.FirstOrDefault()?.Index ?? 0;
+        return firstIndex > 0 || (now.Current is null && now.Next.Count > 0 && now.Next[0].Id == slot.Id);
+    }
+
+    /// <summary>The start of a slot as the stage shows it: "19:30", or "??:??" while it is only a guess.</summary>
+    public static string StartText(LiveNowNext now, LiveSlot slot) => StartKnown(now, slot) ? StartLabel(slot.PlannedStart) : "??:??";
+
     /// <summary>Local start time of a slot, as "19:30".</summary>
     public static string StartLabel(DateTimeOffset plannedStart) =>
         plannedStart.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The last <see cref="MoveTailRows"/> full moves, White and Black side by side. Black is null while it is still to move.
+    /// The last <see cref="MoveTailRows"/> full moves, newest first, White and Black side by side. Black is null while it is still to move.
     /// Sides come from the ply (ply 1 is White's first move), because the server writes colours in lower case.
     /// </summary>
     public static IReadOnlyList<MoveRow> MoveTail(IReadOnlyList<MoveDto> moves) =>
         moves
             .GroupBy(move => (move.Ply + 1) / 2)
-            .OrderBy(group => group.Key)
-            .TakeLast(MoveTailRows)
+            .OrderByDescending(group => group.Key)
+            .Take(MoveTailRows)
             .Select(group => new MoveRow(
                 group.Key,
                 group.FirstOrDefault(move => move.Ply % 2 == 1)?.San,

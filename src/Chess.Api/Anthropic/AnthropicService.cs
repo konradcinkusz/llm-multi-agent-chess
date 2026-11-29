@@ -10,8 +10,8 @@ public sealed record AnthropicStatusDto(bool Configured, int ModelCount, DateTim
 /// <summary>
 /// The Anthropic key and the models it unlocks. Saving a key checks it against the Anthropic API, keeps it in the
 /// <see cref="AnthropicKeyStore"/>, lists every model the key can use and hands them to the gateway as custom models
-/// (<see cref="RuntimeCustomModels"/>). Discovered models carry no price: they can be played and shown, but not quoted to a viewer
-/// (03 §15.2). They enter no rating differently from any other model.
+/// (<see cref="RuntimeCustomModels"/>). Anthropic lists no prices, so a model is priced from <see cref="AnthropicPricing"/>; one without a price can be played
+/// and shown, but not quoted to a viewer (03 §15.2). They enter no rating differently from any other model.
 /// </summary>
 public sealed class AnthropicService(
     AnthropicKeyStore store,
@@ -123,14 +123,21 @@ public sealed class AnthropicService(
     private void Apply(string key, IReadOnlyList<AnthropicModel> models)
     {
         var baseUrl = options.Value.BaseUrl;
-        runtime.Replace([.. models.Select(m => new CustomModelOptions
+        runtime.Replace([.. models.Select(m =>
         {
-            Id = m.Id,
-            DisplayName = $"{m.DisplayName} (Anthropic API)",
-            ProviderType = "anthropic",
-            BaseUrl = baseUrl,
-            Model = m.Id,
-            ApiKey = key,
+            var price = AnthropicPricing.Find(m.Id, options.Value.Prices);
+            return new CustomModelOptions
+            {
+                Id = m.Id,
+                DisplayName = $"{m.DisplayName} (Anthropic API)",
+                ProviderType = "anthropic",
+                BaseUrl = baseUrl,
+                Model = m.Id,
+                ApiKey = key,
+                UsdPerMillionInput = price?.UsdPerMillionInput,
+                UsdPerMillionOutput = price?.UsdPerMillionOutput,
+                ReasoningEfforts = m.Efforts?.ToList(),
+            };
         })]);
         catalog.Invalidate();
         _status = new AnthropicStatusDto(Configured: true, models.Count, clock.GetUtcNow(), null);

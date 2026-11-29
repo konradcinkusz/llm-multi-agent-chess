@@ -40,14 +40,30 @@ running; detach with `Ctrl-b d` in tmux and reattach with `tmux attach`.
 6. Under **Broadcasts**, each row has **Start** (a draft or scheduled day), **Pause**, **Resume**, **Stop** and, for a draft,
    **Delete**. **Stop** asks for a second click ("Yes, stop"), because it cancels the day and aborts the game in play. While a
    day is running or paused the list reloads every 5 seconds, so Start frees itself when the day ends.
+   **Show games** (or the first broadcast that is not over, which opens by itself) lists the games under the row: the pace and the
+   game gap, the estimated cost of the whole broadcast in USD and AI credits, a **Cost per model** table (sides played, AI
+   credits, USD, and where the token figure comes from), and a **Games** table with each game's number, planned start (UTC),
+   White, Black, estimated cost and state. A game's cost is its two models' estimate shared over the sides each model plays, so
+   the games add up to the total; a game with a model that has no price shows "price unknown" and is left out of the total.
+   The figures are estimates from assumed tokens per move, not a bill. The tables wrap their text and fit the screen, with no
+   scroll box.
 
 **Timing model (one rule).** The planned start and end of each game are estimates, not appointments. The runner never waits for
 a clock time: it plays the first game when you press **Start**, and every next game one **game gap** after the previous game left
 *running* (finished, skipped after three failed attempts, or cut off by a restart). Whenever a game leaves *running*, the app
-re-times the games still to play from that moment (the next one at the end plus the gap, the rest back to back with their planned
-lengths) and moves the schedule's end to the end of its last game. The "Up next" times and the end on `/broadcast` therefore
+re-times the games still to play from that moment (the next one at the end plus the gap, the rest back to back, each as long as the
+games already played took on average, or at its planned length before any game has finished) and moves the schedule's end to the end of its last game. The "Up next" times and the end on `/broadcast` therefore
 follow what really happened: a game that fails and is skipped does not push the next game out to its original time. The
-planner's lengths (80 plies at 44 s) only decide the first estimate.
+planner's lengths (80 plies at 44 s) only decide the estimate before the first game ends; after that the games still to play are laid out by how long the finished ones really took. Until the first game has finished, the
+`/broadcast` page shows "??:??" for the start of every game after the one in play, because those times are only guesses.
+
+**Pace and cost measured on a first run (preliminary).** One finished game of a test run with Anthropic models at `medium`
+effort in the *Think, then move* style (Fable 5.1 against Opus 4.6, 29 November 2026): 67 plies in 21.7 minutes, about 19 s a
+ply, and an estimated $2.09 (about $0.03 a ply). The planner's assumption is about 59 minutes and $1.4 a game, so a game takes
+less time than planned here, while its cost depends mostly on the pair: Fable models are priced at $10 and $50 per million
+tokens, Haiku 5.5 at $0.10 and $0.50. One game is not an average; measure a run before choosing how many games a day to plan
+(a day of 24 games at 29 minutes a game, with the 7-minute gap, takes about 11.5 hours). The figures come from
+`GET /api/games/{id}/usage` and the game's start and end.
 
 The random player is free: the estimate shows it as "free". A schedule holds at most 500 games, and its window is the span of
 the games, so a long list is limited to 168 hours. Only one day plays at a time. A second start while one is playing or
@@ -185,12 +201,12 @@ The app does not stream. Set up the stream in OBS and YouTube:
 
 ## 5. Restarts and Copilot outages
 
-**A restart of the app** (a crash, an update, a reboot): a day that was running resumes at its next unfinished slot.
+**A restart of the app** (a crash, an update, a reboot): a day that was running comes back **paused**: nothing plays until you press **Resume** (or **Start**), and then it continues at its next unfinished slot.
 
 - The slot in play is skipped with the note "interrupted by a restart". Its game is closed as interrupted and is **not rated**.
 - A slot or request game that was saved but had not started is closed as interrupted too, so it is never played unpaced after the restart. Only games that no tournament, benchmark, slot or request owns are queued again.
-- The games still to play are re-timed from the restart, and the next one starts at once; after it the game gap applies as usual.
-- A day that was paused stays paused until you press **Resume**.
+- The games still to play are re-timed from the restart. After you press **Resume**, the next one starts at once; after it the game gap applies as usual.
+- A day that was paused stays paused until you press **Resume**, the same as one that was running.
 
 **A Copilot outage or rate limit** (the model gives no reply):
 
@@ -252,24 +268,7 @@ The owner's rules, prices and keys are in [docs/REQUESTS.md](REQUESTS.md). This 
   the day ends that hold.
 - A request game is an ordinary rated game. Only the games the broadcast runner plays are paced; nothing else changes.
 
-**Intermission and idle replays.** Between two scheduled games the `/broadcast` page shows the **intermission card** over the
-board, which is already set up for the next game: the next start time, the two players and a countdown ("Starts in 12:34", or
-"Starts in 1:29:00" from an hour on, "Starts in a moment" once the start time has passed). No replay plays during that gap. A
-replay plays only when all of these hold:
-
-- the broadcast is **running** (not paused or off air),
-- no game is on the schedule's current slot,
-- **no further game is scheduled** (the "Up next" list is empty), and
-- **nothing is queued or playing** in the request queue.
-
-Then the page replays a stored game instead of the intermission card:
-
-- The game is the best-rated recent finished rated game, with the two models' ratings added. It is not the game just shown.
-- The pace is the schedule's move delay, or one move every 3 s when the schedule sends none. The final position stays for 10 s,
-  then the next stored game starts. Replays cost nothing.
-- A request that arrives during a replay, or a game that gets scheduled, stops the replay at the page's next read, every 5 s,
-  and the card returns; a request plays next.
-- With no stored game to replay, the card stays ("The schedule has no further games.").
+**Between games.** While the broadcast is **running** and no game is on the schedule's slot, the `/broadcast` page keeps the game that just finished on the board with its result ("Last game: X won (1-0)") and shows the next game's players and a countdown to its start. It plays no replay.
 
 **What the stage shows of a request.** The status line names the payer while the request's game is on the board
 ("Requested by Ana · Move 12 · GPT is thinking…"). The stage shows no request queue, menu or rejections, and a viewer's
