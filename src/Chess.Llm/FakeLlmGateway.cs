@@ -18,6 +18,7 @@ public sealed class FakeLlmGateway(int seed = 1, TimeSpan? latency = null, IEnum
 {
     private const string LegalMovesPrefix = "Legal moves:";
     private const string MoveLinePrefix = "Move:";
+    private const string StrategyLinePrefix = "Strategy:";
     private const string FakeAId = "fake-a";
     private const string FakeBId = "fake-b";
     private const string DefaultEffort = "medium";
@@ -109,10 +110,14 @@ public sealed class FakeLlmGateway(int seed = 1, TimeSpan? latency = null, IEnum
 
     /// <summary>
     /// A system prompt that asks for a <c>Move:</c> line (the think style) gets the analysis, plan and move lines in that
-    /// order, so the think path runs offline. Any other system prompt gets the bare move, as before.
+    /// order, so the think path runs offline. One that also asks for a <c>Strategy:</c> line (the strategy style) gets its
+    /// five lines. Any other system prompt gets the bare move, as before.
     /// </summary>
     private static string AnswerFormat(string systemPrompt, string move) =>
-        systemPrompt.Contains(MoveLinePrefix, StringComparison.Ordinal)
+        systemPrompt.Contains(StrategyLinePrefix, StringComparison.Ordinal)
+            ? $"Analysis: the legal moves are listed in the prompt, and {move} is one of them.\n{StrategyLinePrefix} keep the pieces coordinated.\n" +
+              $"Plan: play {move}, then choose again from the legal moves.\nExpect: any legal reply.\nWatch: nothing in particular.\n{MoveLinePrefix} {move}"
+        : systemPrompt.Contains(MoveLinePrefix, StringComparison.Ordinal)
             ? $"Analysis: the legal moves are listed in the prompt, and {move} is one of them.\nPlan: keep the pieces coordinated.\n{MoveLinePrefix} {move}"
             : move;
 

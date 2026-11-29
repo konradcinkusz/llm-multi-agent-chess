@@ -99,7 +99,7 @@ The owner's live smoke run confirms all three.
 | `Copilot:CliUrl` | unset | Already-running runtime (`port`, `host:port` or URL); takes precedence over `CliPath` |
 | `Copilot:GitHubToken` | unset | Overrides the logged-in user. Never logged or stored |
 | `Copilot:StartupTimeout` | 30 s | Start, sign-in check and model listing together |
-| `Copilot:SessionStartTimeout` | 30 s | Opening one conversation. The board and think styles open one for every move |
+| `Copilot:SessionStartTimeout` | 30 s | Opening one conversation. The board, think and strategy styles open one for every move |
 | `Llm:Seed` | `1` | Seed for `FakeLlmGateway` |
 | `Llm:FakeLatencyMs` | `0` | Simulated reply delay for `FakeLlmGateway` |
 | `Arena:CustomModels` | empty | Models on an OpenAI-compatible or Azure endpoint (see below); validated at startup |

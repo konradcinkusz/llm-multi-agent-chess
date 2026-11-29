@@ -4,7 +4,7 @@ using Chess.Engine;
 namespace Chess.Api.Players.Prompts;
 
 /// <summary>
-/// The position as text, shared by the board and think styles (03 §14.2). It gives the model the facts of the position and no
+/// The position as text, shared by the board, think and strategy styles (03 §14.2). It gives the model the facts of the position and no
 /// evaluation: nothing says what is attacked, hanging or best (no engine help). Pure: the same request always gives the same lines.
 /// </summary>
 public static class BoardText

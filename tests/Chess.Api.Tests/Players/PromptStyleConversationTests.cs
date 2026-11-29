@@ -135,6 +135,47 @@ public class PromptStyleConversationTests
     }
 
     [Fact]
+    public async Task StrategyCarriesItsNotesTheOpponentsMoveAndItsEarlierPlans()
+    {
+        var gateway = new RecordingGateway();
+        gateway.Replies.Enqueue("Analysis: open the centre.\nStrategy: control the centre\nPlan: e4, Nf3, Bc4\nExpect: e5\nWatch: the f2 pawn\nMove: e4");
+        gateway.Replies.Enqueue("My notes hold: keep.\nPlan: Nf3, Bc4, O-O\nExpect: Nc6\nWatch: the e4 pawn\nMove: Nf3");
+        gateway.Replies.Enqueue("Move: Bc4");
+        var player = await Factory(gateway).CreateAsync(new PlayerDescriptor("llm", "fake-a~strategy"), Guid.NewGuid(), Side.White, default);
+
+        await player.ChooseMoveAsync(PlayerTestData.StartRequest(), default);
+        string[] afterTwo = ["e4", "c5"];
+        await player.ChooseMoveAsync(PlayerTestData.RequestFor(PlayerTestData.FenAfter(afterTwo), afterTwo), default);
+        string[] afterFour = ["e4", "c5", "Nf3", "d6"];
+        var third = await player.ChooseMoveAsync(PlayerTestData.RequestFor(PlayerTestData.FenAfter(afterFour), afterFour), default);
+
+        Assert.Equal("Bc4", third.San);
+        Assert.Equal(3, gateway.Conversations.Count);
+        Assert.DoesNotContain("Your notes from move", gateway.Conversations[0].Prompts[0]);
+        Assert.Contains(string.Join('\n',
+            "You are playing a game of chess. It is White to move.",
+            "Your notes from move 1:",
+            "Strategy: control the centre",
+            "Plan: e4, Nf3, Bc4",
+            "Expect: e5",
+            "Watch: the f2 pawn",
+            "Your opponent's last move: c5",
+            "Position (FEN): "), gateway.Conversations[1].Prompts[0]);
+
+        // The second reply restated no strategy, so the first one stays; its plan moved to the earlier plans.
+        Assert.Contains(string.Join('\n',
+            "Your notes from move 2:",
+            "Strategy: control the centre",
+            "Plan: Nf3, Bc4, O-O",
+            "Expect: Nc6",
+            "Watch: the e4 pawn",
+            "Your earlier plans, newest first:",
+            "- move 1: e4, Nf3, Bc4",
+            "Your opponent's last move: d6",
+            "Position (FEN): "), gateway.Conversations[2].Prompts[0]);
+    }
+
+    [Fact]
     public async Task APerMoveStyleCannotBeGivenAConversationForTheGame()
     {
         var gateway = new FakeLlmGateway(seed: 5);
