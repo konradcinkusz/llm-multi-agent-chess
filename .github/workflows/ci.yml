@@ -150,8 +150,7 @@ jobs:
 
           for project in $(grep -l 'Sdk="Microsoft.NET.Sdk.Web"' $(find src -name '*.csproj') || true); do
             name=$(basename "${project}" .csproj)
-            resource=$(echo "${name}" | tr '.-' '__')
-            if ! grep -qE "Projects\.${resource}([^A-Za-z0-9_]|$)" src/Chess.AppHost/AppHost.cs; then
+            if ! grep -qF "${name}.csproj" src/Chess.AppHost/AppHost.cs; then
               echo "::error file=${project}::web project ${name} is not registered in src/Chess.AppHost/AppHost.cs (04 §3 rule 9)"
               status=1
             fi
