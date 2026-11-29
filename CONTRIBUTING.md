@@ -5,7 +5,7 @@ Thank you for taking the time to contribute. The product, its layout and its rul
 
 ## Before you start
 
-- Install the .NET 10 SDK (`global.json` pins the 10.0 feature band). `scripts/dev-setup.sh` reports what is installed.
+- Install the .NET 11 SDK (`global.json` pins 11.0; the projects target `net10.0`). `scripts/dev-setup.sh` reports what is installed.
 - Read the invariants in [CLAUDE.md](CLAUDE.md#invariants). The CI jobs enforce several of them, and the rest are review findings.
 - Contracts in [03-TARGET-ARCHITECTURE §3 and §5.1](docs/architecture/03-TARGET-ARCHITECTURE.md) are frozen. A change to one is a
   decision for the maintainer, not part of an ordinary pull request.

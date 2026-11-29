@@ -61,7 +61,7 @@ The web app is the only thing a browser talks to; it reads the API over HTTP and
 
 | Needed for | What |
 |---|---|
-| Everything | **.NET 10 SDK.** `global.json` pins the 10.0 feature band. Install: `sudo apt-get update && sudo apt-get install -y dotnet-sdk-10.0` on Ubuntu, or the [Microsoft installer](https://dotnet.microsoft.com/download). |
+| Everything | **.NET 11 SDK.** `global.json` pins the 11.0 SDK; the projects still target .NET 10 (`net10.0`). Install it with the [Microsoft installer](https://dotnet.microsoft.com/download): the Ubuntu 24.04 `apt` feed has `dotnet-sdk-10.0` and no `dotnet-sdk-11.0`. |
 | Every build | **The Copilot CLI bundle.** The first `dotnet build` downloads it: about 89 MB from the [github/copilot-cli releases](https://github.com/github/copilot-cli/releases) page on github.com, and its SHA-256 is checked against `SHA256SUMS.txt` from the same host. The first build therefore needs internet access. The bundle is then cached under `src/Chess.Llm/obj`. Set `CopilotSkipCliDownload=true` (an environment variable or an MSBuild property) to skip the download: the unit tests and the `fake` profile never start the Copilot client, and CI does this. |
 | The browser journeys (`tests/Chess.E2E`) | **A Chromium.** Point `E2E_CHROMIUM_PATH` at one, or run `pwsh tests/Chess.E2E/bin/Debug/net10.0/playwright.ps1 install chromium` once. See [Tests and CI](#tests-and-ci). |
 | The default profile | **Docker**, running. The AppHost starts PostgreSQL in a container. |
