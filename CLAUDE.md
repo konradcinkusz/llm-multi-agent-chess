@@ -26,9 +26,10 @@ PostgreSQL-backed tests (`tests/Chess.Api.Tests/Postgres`) run only when `ARENA_
 `postgres` runs them. After a change to an entity or `ArenaDbContext`, run `dotnet tool restore` and
 `dotnet ef migrations has-pending-model-changes --project src/Chess.Api`: it must pass.
 
-The SDK is pinned in `global.json` (10.0.x). Package versions live only in
-`Directory.Packages.props`. Install the SDK when missing:
-`sudo apt-get update && sudo apt-get install -y dotnet-sdk-10.0`.
+The SDK is pinned in `global.json` (11.0.x, `rollForward: latestFeature`); the projects still target `net10.0`
+(`Directory.Build.props`). Package versions live only in `Directory.Packages.props`. Install the SDK when missing from
+the [Microsoft installer](https://dotnet.microsoft.com/download): the Ubuntu 24.04 `apt` feed lists `dotnet-sdk-10.0` and no
+`dotnet-sdk-11.0`, so `apt-get install dotnet-sdk-10.0` does not satisfy the pin.
 
 Run the app without Docker or a Copilot login with the fake profile:
 `dotnet run --project src/Chess.AppHost --launch-profile fake` (UI http://localhost:5070,
