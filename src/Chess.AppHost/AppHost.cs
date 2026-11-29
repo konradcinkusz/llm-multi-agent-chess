@@ -8,7 +8,7 @@ var builder = DistributedApplication.CreateBuilder(args);
 // LLM gateway on the InMemory provider and no Postgres is started. E2E tests use it too.
 var fake = builder.Configuration["ARENA_FAKE"] is "1" or "true";
 
-var api = builder.AddProject<Projects.Chess_Api>("api")
+var api = builder.AddDotnetProject("api", "../Chess.Api/Chess.Api.csproj")
     .WithHttpEndpoint(port: 5080, targetPort: 5080, name: "http", isProxied: false)
     .WithHttpHealthCheck("/health");
 
@@ -50,7 +50,7 @@ if (builder.Configuration["Arena:Results:Archive:ExportFolder"] is { Length: > 0
     api.WithEnvironment("Arena__Results__Archive__ExportFolder", archiveFolder);
 }
 
-var web = builder.AddProject<Projects.Chess_Web>("web")
+var web = builder.AddDotnetProject("web", "../Chess.Web/Chess.Web.csproj")
     .WithHttpEndpoint(port: 5070, targetPort: 5070, name: "http", isProxied: false)
     .WithExternalHttpEndpoints()
     .WithReference(api)

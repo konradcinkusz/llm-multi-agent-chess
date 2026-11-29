@@ -43,7 +43,7 @@ public class CopilotSessionSettingsTests
         var config = CopilotSessionSettings.ForCustomModel(
             new LlmConversationOptions("tiny", Prompt, TimeSpan.FromSeconds(5), ReasoningEffort: "high"), custom);
 
-        Assert.Null(config.Model);
+        Assert.Equal("tiny-7b-finetune", config.Model);
         Assert.Equal("high", config.ReasoningEffort);
         Assert.NotNull(config.Provider);
         Assert.Equal("openai", config.Provider.Type);
@@ -74,7 +74,7 @@ public class CopilotSessionSettingsTests
         var config = CopilotSessionSettings.ForCustomModel(
             new LlmConversationOptions("hosted", Prompt, TimeSpan.FromSeconds(5)), custom);
 
-        Assert.Null(config.Model);
+        Assert.Equal("hosted-model", config.Model);
         Assert.Equal(providerType, config.Provider!.Type);
         Assert.Equal(baseUrl, config.Provider.BaseUrl);
         Assert.Equal("hosted-model", config.Provider.WireModel);

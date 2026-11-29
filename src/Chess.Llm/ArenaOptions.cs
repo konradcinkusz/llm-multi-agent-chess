@@ -70,6 +70,12 @@ public sealed class CustomModelOptions
     /// <summary>The price of one million output tokens in AI credits. Set it with <see cref="CreditsPerMillionInput"/>, or not at all.</summary>
     public double? CreditsPerMillionOutput { get; set; }
 
+    /// <summary>
+    /// The reasoning efforts the model accepts, lowest first (<c>low</c>, <c>medium</c>, ...), or none when it takes no effort.
+    /// An Anthropic model gets them from the Anthropic API's model list.
+    /// </summary>
+    public List<string>? ReasoningEfforts { get; set; }
+
     public override string ToString() => $"CustomModel {Id} ({ProviderType}, model {Model})";
 }
 

@@ -8,7 +8,7 @@ namespace Chess.Web.Components.Pages.Results;
 public static class PromptStyles
 {
     /// <summary>The known styles in the order 03 §14.2 lists them. Any other style sorts after these, by name.</summary>
-    private static readonly string[] KnownOrder = [PlayerId.DefaultStyle, "board", "think"];
+    private static readonly string[] KnownOrder = [PlayerId.DefaultStyle, "board", "think", "strategy"];
 
     public static string StyleOf(string player) => PlayerId.Parse(player).Style;
 

@@ -8,8 +8,35 @@ A local arena that ranks the LLMs available through your GitHub Copilot subscrip
 
 The app runs on `localhost` only. The one thing published is the static results site on GitHub Pages ([Public results site](#public-results-site)). Every game, move, LLM attempt and rating snapshot is stored in PostgreSQL.
 
+## What you get
+
+- **A ranking you can reproduce.** Models play rated games; a Bradley–Terry fit and a 75 / 25 results-and-quality coefficient turn them into ratings with 95 % bootstrap intervals ([How ratings work](#how-ratings-work), [docs/RATING.md](docs/RATING.md)).
+- **No fallback moves.** An illegal reply is recorded, and after three attempts the side forfeits. The arena never plays a move for a model.
+- **Everything is kept.** Games, moves, every prompt and reply, tournaments, benchmark runs and rating history live in PostgreSQL ([Data](#data)).
+- **Round-robin tournaments and benchmarks** of one model, effort or [prompt style](#prompt-styles) against the rest, with the cost estimated before you start ([Cost](#cost-ai-credits-per-move), [Benchmark](#benchmark-your-own-model)).
+- **Optional move quality** from Stockfish, which feeds the quality share of the coefficient. Without it the arena runs on legality alone.
+- **A 24 h broadcast mode** for OBS and YouTube, and viewer-paid games on your own API keys ([Broadcast](#broadcast-mode-24-h-channel), [Viewer-paid games](#viewer-paid-games)).
+- **A static public site** built from a results archive in the repository, with no script on any page ([Public results site](#public-results-site)).
+- **Try it without Docker or a Copilot login** on the `fake` profile ([Quickstart](#quickstart)).
+
+## How it works
+
+```
+Browser ──► Chess.Web (Blazor, :5070) ──HTTP/SSE──► Chess.Api (:5080) ──► PostgreSQL
+                                                      │
+                                                      ├─► Chess.Llm ──► GitHub Copilot (or the fake gateway)
+                                                      ├─► Chess.Analysis ──► Stockfish (optional)
+                                                      ├─► Chess.Engine   rules, SAN, PGN
+                                                      └─► Chess.Rating   rating maths, no I/O
+Chess.AppHost (Aspire) starts all of it.
+```
+
+The web app is the only thing a browser talks to; it reads the API over HTTP and follows live games over server-sent events. Only `Chess.Llm` references the Copilot SDK. The rating is recomputed from the stored games on every read, never stored as a leaderboard. The layout and the allowed references are in [Project layout](#project-layout).
+
 ## Contents
 
+- [What you get](#what-you-get)
+- [How it works](#how-it-works)
 - [Prerequisites](#prerequisites)
 - [Quickstart](#quickstart)
 - [URLs](#urls)
@@ -22,6 +49,8 @@ The app runs on `localhost` only. The one thing published is the static results 
 - [Benchmark your own model](#benchmark-your-own-model)
 - [Cost: AI credits per move](#cost-ai-credits-per-move)
 - [Data](#data)
+- [Configuration](#configuration)
+- [API](#api)
 - [Troubleshooting: the `/health` states](#troubleshooting-the-health-states)
 - [Project layout](#project-layout)
 - [Tests and CI](#tests-and-ci)
@@ -72,7 +101,7 @@ This starts the PostgreSQL container with the named volume `chess-arena-pg`, the
 
 ## Pages
 
-The table lists the pages in the order of the navigation: Results, Live game, Head-to-head, Tournaments, Benchmark, Live broadcast, Broadcast plan, Games. Attempts and Site sit under **More** at the end of the strip (a disclosure that needs no script), so every item fits the header at 1366 px; on a phone the strip scrolls sideways. Viewer requests is not in the navigation. The filters of Results, Head-to-head, Games and Attempts, and the game the Live game page follows, are kept in the address (Results `?tournament=&order=&style=`, Head-to-head `?a=&b=`, Games `?model=&status=&page=`, Attempts `?game=&model=&reply=&page=`, Live game `?game=`), so a link, a reload and the Back button show the same page.
+The table lists the pages in the order of the navigation: Results, Live game, Head-to-head, Tournaments, Benchmark, Live broadcast, Broadcast plan, Games. Attempts, Site and Providers sit under **More** at the end of the strip (a disclosure that needs no script), so every item fits the header at 1366 px; on a phone the strip scrolls sideways. Viewer requests is not in the navigation. The filters of Results, Head-to-head, Games and Attempts, and the game the Live game page follows, are kept in the address (Results `?tournament=&order=&style=`, Head-to-head `?a=&b=`, Games `?model=&status=&page=`, Attempts `?game=&model=&reply=&page=`, Live game `?game=`), so a link, a reload and the Back button show the same page.
 
 | Page | Route | What it shows |
 |---|---|---|
@@ -81,11 +110,12 @@ The table lists the pages in the order of the navigation: Results, Live game, He
 | Head-to-head | `/head-to-head` | Two players: relative coefficient with its interval, a plain-language reading, expected score, direct record and direct games. The pickers list the rated players (a model at an effort or in a style is its own player, so `gpt@high` and `gpt~think` can be picked), and the pair opens on the two best players. |
 | Tournaments | `/tournaments`, `/tournaments/{id}` | Round-robin creation (at most 16 models, 100 games per pair and 2000 games in all) with the AI-credit and USD estimate shown before you confirm (the random player is free in every column), progress, a per-tournament leaderboard, and cancel. The form says what is missing after you first change it, and Start stays disabled until it is complete. |
 | Benchmark | `/benchmark`, `/benchmark/{id}` | One candidate against every other model: the estimate before you start, progress, a cancel button, and the report with downloads (Markdown and JSON). See [Benchmark your own model](#benchmark-your-own-model). |
-| Live broadcast | `/broadcast` | The page OBS captures, with no app chrome (see [Broadcast mode](#broadcast-mode-24-h-channel)). The board takes the full height; beside it are the status line, the moves and the **Up next** list. It shows no ranking and no request panels. Between two scheduled games an **intermission card** with a countdown covers the board, which is already set up for the next game. A stored game is replayed only when the broadcast is running, no further game is scheduled and nothing is queued or playing. `?theme=light` and `?view=mobile` change the background and force the portrait layout. |
+| Live broadcast | `/broadcast` | The page OBS captures, with no app chrome (see [Broadcast mode](#broadcast-mode-24-h-channel)). The board takes the full height; beside it are the status line, the moves (the newest on top) and the **Up next** list. Models are named without the provider that supplies them, and the start time of a game is "??:??" until a game has finished, because before that it is only a guess. It shows no ranking and no request panels. Between two scheduled games an **intermission card** with a countdown covers the board, which is already set up for the next game. The game that just finished stays on the board with its result until the next one starts. `?theme=light` and `?view=mobile` change the background and force the portrait layout. |
 | Broadcast plan | `/broadcast/plan` | Add games one by one (White and Black), see the estimated cost of the broadcast, press Start; pause, resume or stop (after a confirmation) from the list, and delete a leftover draft. |
 | Games | `/games`, `/games/{id}` | Paged archive, filterable by player (the rated players, then the models that have no rating) and status. Replay shows the same move table, engine log and game summary as the live page, with each move's attempts, latency, centipawn loss and best move, and a PGN download. A long game's move list is paged and follows the move on the board; a slider steps through the plies. |
 | Attempts | `/admin/attempts` | Every LLM attempt with its prompt and reply, filterable by game, player and legality. The legality filter is applied by the API, so it covers every page. Times are UTC. |
 | Site | `/admin/site` | Export the public results site of your own database and, as an advanced option, publish it to a branch; see the last export, its size against the Pages limit, and the last publish. The public URL is served by the `publish-site` workflow, not by this. See [Public results site](#public-results-site). |
+| Providers | `/admin/providers` | Paste an Anthropic API key. The API checks it with Anthropic, keeps it encrypted in a file in your user folder (never the repository or the database), and lists every model the key can use next to the Copilot models, marked *Anthropic API*. **Refresh models** asks again; **Remove key** deletes the file and the models. The key is never shown again or returned by the API. The Anthropic API lists no prices, so the app prices each model from a built-in table that follows Anthropic's pricing page (base input and output; Haiku 5.5 at its price up to 100,000 prompt tokens), and `Arena:Anthropic:Prices` overrides it. A model with no price is playable but not on the viewer-request menu. The reasoning efforts a model accepts (`low`, `medium`, ...) come from the Anthropic model list, so the planner and the player pickers offer them as for a Copilot model. The Copilot runtime still has to be running: the models are served through its bring-your-own-key configuration. |
 | Viewer requests | `/admin/requests` | Not in the navigation. The requests playing now, the queue with cancel, the recent requests, and a simulate form in Mock mode. The stage and the public site show no menu, price or queue; see [Viewer-paid games](#viewer-paid-games). |
 
 Copilot's `auto` model is hidden from the model pickers unless `Arena:ShowAutoModel` is `true`: it picks a different model for each request, so it is not one player.
@@ -114,13 +144,15 @@ A plain id means `classic`, the prompt the arena has always used, so existing ga
 | `classic` | the FEN, the last ten plies and the legal moves | one SAN move | one per game |
 | `board` | the goal, an ASCII board, each side's pieces, the material, the whole game in PGN, the FEN and the legal moves in sorted order | one SAN move | one per move |
 | `think` | as `board`, plus the plan carried from the last move | a short analysis, then a `Plan:` line and a `Move:` line | one per move |
+| `strategy` | as `board`, plus the model's own notes from its last move (strategy, plan of its next moves, the reply it expected, threats to watch), the opponent's actual last move and its last four earlier plans | a short analysis that keeps, adjusts or abandons the notes, then `Strategy:`, `Plan:`, `Expect:`, `Watch:` and `Move:` lines | one per move |
 
-Board and think open one conversation per move. Each of their prompts already carries the whole game, so one conversation per
+Board, think and strategy open one conversation per move. Each of their prompts already carries the whole game, so one conversation per
 game would resend every earlier prompt. No style gets engine help: nothing says what is attacked, hanging or best, so a style
-measures the model, not Stockfish.
+measures the model, not Stockfish. The notes of `strategy` are the model's own text, carried by the player: each note is cut at
+250 characters, and a strategy the model does not restate is kept.
 
 A style costs what its prompt and reply cost. `think` writes more output tokens: on the fake profile it averaged about 43
-output tokens a move, against about 13 for `classic`. The cost estimate uses the player's own token history when it has any,
+output tokens a move, against about 13 for `classic`, and `strategy` about 71. The cost estimate uses the player's own token history when it has any,
 else its model's, and it says which one it used.
 
 Every page that starts games has a style picker: Play (one per side), Tournaments and the broadcast planner (a multi-select,
@@ -134,7 +166,7 @@ Broadcast mode plans a day of games in advance, plays them one at a time with pa
 
 **The app does not stream video.** OBS captures `http://localhost:5070/broadcast` as a Browser Source at 1920×1080 and streams to YouTube. The app never sees the stream key.
 
-The planner (`/broadcast/plan`) takes the games one by one, with no dates, and shows the estimated cost of the whole broadcast. Press Start once, and the games play through its slots in order, one game at a time. A restart resumes the day at its next unfinished slot.
+The planner (`/broadcast/plan`) takes the games one by one, with no dates, and shows the estimated cost of the whole broadcast. Each saved broadcast lists its games with the estimated cost of every game, every model and the whole broadcast. Press Start once, and the games play through its slots in order, one game at a time. After a restart the day is paused: press Resume to continue at its next unfinished slot.
 
 The full runbook is [docs/BROADCAST.md](docs/BROADCAST.md): planning, OBS setup, YouTube settings, keeping the machine awake, and what happens on a restart or a Copilot outage.
 
@@ -260,6 +292,47 @@ Everything is in PostgreSQL: games, every move, every LLM attempt with its promp
 - The leaderboard is computed from the stored games, never stored. The API keeps the last computation in memory (not in the database) and replaces it as soon as a rated game finishes or a move gets its Stockfish annotation, so a read always shows the numbers of the games as they are now. Every number on screen can be reproduced from the games table. The rating history chart (`/api/ratings/history`) sends at most 200 points per model, thinned at a fixed stride and always including each model's first and latest snapshot.
 - The `fake` profile and the tests use an in-memory store. Its data is gone when the app stops.
 - To use an existing PostgreSQL instead of the container, set the AppHost connection string `ConnectionStrings:chess` in the AppHost user secrets. No container is started then.
+
+## Configuration
+
+The API reads its settings from `src/Chess.Api/appsettings.json` and from the usual .NET sources (environment variables, user secrets). These are the defaults in that file; later sections of this README describe the other `Arena:` keys where they matter.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `Llm:Provider` | `Copilot` | `Fake` is what the `fake` profile sets. |
+| `Database:Provider` | `PostgreSQL` | `InMemory` is what the `fake` profile sets. |
+| `Arena:MaxConcurrentGames` | `2` | Games running at once from `POST /api/games` and tournaments. Broadcast is outside it ([Cost](#cost-ai-credits-per-move)). |
+| `Arena:MaxAttemptsPerMove` | `3` | Attempts a side gets per move before it forfeits. |
+| `Arena:MaxPlies` | `200` | A game that reaches it is adjudicated. |
+| `Arena:MoveTimeoutSeconds` | `180` | A longer reply is a rejected attempt of kind `timeout`. |
+| `Arena:ShowAutoModel` | `false` | Show Copilot's `auto` model in the pickers. |
+| `Arena:Cost:UsdPerAiCredit` | `0.01` | The dollar figure shown beside AI credits. |
+| `Analysis:StockfishPath` | empty | Empty means look for Stockfish on `PATH`. |
+| `Analysis:Depth` | `12` | Stockfish search depth. |
+| `Arena:Anthropic:KeyFolder` | `llm-chess-arena` in the user's local application data | Where the key saved on the Providers page is kept (`anthropic.key`, encrypted with Data Protection, next to its `keys` folder). Outside the repository. |
+| `Arena:Anthropic:BaseUrl` | `https://api.anthropic.com` | The Anthropic API the key is checked against. |
+| `Arena:Anthropic:Prices:<model id>:UsdPerMillionInput` and `:UsdPerMillionOutput` | built-in table | The price of a model the built-in table lacks or has wrong. Both values are needed. |
+| `Arena:AllowedOrigins` | none | Extra origins the [403 guard](#troubleshooting-the-health-states) accepts. |
+
+Secrets (the Copilot token, PostgreSQL password) are AppHost secret parameters; none belongs in a file. An Anthropic key is typed on the Providers page and kept encrypted in your user folder, outside the repository.
+
+## API
+
+The API listens on <http://127.0.0.1:5080> and every route is under `/api`. The web app uses nothing else, so anything the UI does you can do with `curl`. Requests from another site are refused ([403 `Cross-origin request rejected`](#troubleshooting-the-health-states)).
+
+| Area | Routes |
+|---|---|
+| Games | `POST /api/games`, `GET /api/games`, `GET /api/games/{id}`, `GET /api/games/{id}/events` (SSE), `GET /api/games/{id}/pgn`, `GET /api/games/{id}/usage`, `DELETE /api/games/{id}` |
+| Tournaments | `POST` and `GET /api/tournaments`, `GET` and `DELETE /api/tournaments/{id}` |
+| Benchmarks | `POST` and `GET /api/benchmarks`, `GET /api/benchmarks/{id}`, `GET /api/benchmarks/{id}/report`, `POST /api/benchmarks/{id}/cancel` |
+| Ratings | `GET /api/ratings`, `/api/ratings/history`, `/api/ratings/matrix`, `/api/ratings/pairwise`, `/api/results/breakdown` |
+| Anthropic key | `GET /api/anthropic` (saved or not, model count, never the key), `PUT /api/anthropic` (`{"apiKey": "…"}`, checked before it is saved), `POST /api/anthropic/refresh`, `DELETE /api/anthropic` |
+| Catalog and status | `GET /api/models`, `/api/prompt-styles`, `/api/status`, `/api/attempts`, `/api/cost/inputs` |
+| Broadcast | `POST /api/broadcast/plan`, `POST` and `GET /api/broadcast/schedules`, `GET` and `DELETE /api/broadcast/schedules/{id}`, `PUT …/slots`, `POST …/start`, `…/pause`, `…/resume`, `…/stop`, `GET /api/broadcast/now` |
+| Viewer requests | `GET /api/requests/menu`, `/quote`, `/queue`, `POST /api/requests/simulate` (Mock mode only), `POST /api/requests/{id}/cancel` (see [Viewer-paid games](#viewer-paid-games)) |
+| Results archive | `POST /api/results/archive/export`, `GET /api/results/archive/status` |
+
+`/health` and `/alive` are at the root. This table lists the routes in the code; the request and response shapes are the DTOs in `src/Chess.Api/Contracts`.
 
 ## Troubleshooting: the `/health` states
 

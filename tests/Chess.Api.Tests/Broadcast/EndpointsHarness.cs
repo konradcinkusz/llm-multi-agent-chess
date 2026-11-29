@@ -30,6 +30,14 @@ internal sealed class BroadcastApp(string databaseName) : WebApplicationFactory<
             services.AddSingleton<ILlmGateway>(new PricedGateway());
             services.RemoveAll<IBroadcastController>();
             services.AddSingleton<IBroadcastController>(Controller);
+            // The runner would pause a schedule a test seeds as running, the way it does after a restart. These tests
+            // call the routes against a controller of their own, so the runner stays out.
+            foreach (var runner in services
+                         .Where(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) && d.ImplementationType == typeof(BroadcastRunner))
+                         .ToList())
+            {
+                services.Remove(runner);
+            }
         });
     }
 

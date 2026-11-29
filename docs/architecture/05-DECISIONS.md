@@ -322,3 +322,25 @@ benchmark into rated wins, because the scheduler tops a run up to its concurrenc
 **Consequences.** An outage costs the games that were running, not the whole run, and none of them is rated. An aborted
 tournament game is not replayed: the run finishes with fewer rated games than it planned, and the progress counts it as
 finished. A model that never answers (a bad id) slows the run down by the cooldown, not stops it.
+
+## ADR-018 — The `strategy` prompt style: the model's own notes between moves
+
+**Status:** Accepted (2026-11-29, owner decision).
+
+**Context.** `think` carries one sentence between moves, cut at 300 characters, and each move is a new conversation. In a
+recorded game the carried plan named the move the model had just played, and the next prompt did not say what the opponent
+answered, so nothing asked the model whether the plan still held. The owner asked for a tactic that develops over many moves.
+
+**Decision.** (1) A fourth style, `strategy`, is added; `classic`, `board` and `think` keep their texts and versions.
+(2) Its reply ends with the lines `Strategy:`, `Plan:`, `Expect:`, `Watch:` and `Move:`. The player carries the first four
+to the next prompt as notes under the number of the move they were written on, each cut at 250 characters, with the
+opponent's actual last move and the last four earlier plans (120 characters each). (3) The prompt asks the model to keep,
+adjust or abandon its notes before it moves. (4) A strategy the reply does not restate is kept; a reply with none of the
+four lines leaves the notes as they were. (5) No engine help: every note is the model's own text, and the opponent's move
+is a fact of the game. (6) `IPromptStyle.Remember` decides what is carried; its default is the reply's plan, so the other
+styles behave as before.
+
+**Consequences.** A `strategy` move costs more input and output tokens than a `think` move; the request estimate assumes
+2 400 in and 1 200 out. Notes can anchor a model on a plan the position has refuted, which is why the prompt asks for the
+keep, adjust or abandon decision. Whether the style plays better is measured, not assumed: a tournament of one model under
+`think` and `strategy`, read in "Prompt styles compared".

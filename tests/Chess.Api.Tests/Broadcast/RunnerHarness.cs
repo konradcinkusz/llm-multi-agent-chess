@@ -137,7 +137,26 @@ internal sealed class RunnerHarness : IAsyncDisposable
 
     public BroadcastRunner Runner { get; }
 
-    public Task StartRunnerAsync() => Runner.StartAsync(CancellationToken.None);
+    /// <summary>
+    /// Starts the runner. Start-up recovery pauses a schedule that was Running, so the owner's Resume is pressed for it here.
+    /// </summary>
+    public async Task StartRunnerAsync()
+    {
+        List<Guid> running;
+        await using (var db = await Factory.CreateDbContextAsync())
+        {
+            running = await db.BroadcastSchedules.Where(s => s.Status == ScheduleStatus.Running).Select(s => s.Id).ToListAsync();
+        }
+
+        await Runner.StartAsync(CancellationToken.None);
+        foreach (var id in running)
+        {
+            for (var i = 0; i < 500 && await Controller.ResumeAsync(id, CancellationToken.None) != BroadcastCommandResult.Accepted; i++)
+            {
+                await Task.Delay(10);
+            }
+        }
+    }
 
     /// <summary>Seeds a schedule with one slot per pair, all planned at <see cref="Start"/> unless a start is given.</summary>
     public async Task<Guid> SeedScheduleAsync(

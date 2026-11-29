@@ -23,6 +23,20 @@ public class FakeThinkFormatTests
     }
 
     [Fact]
+    public async Task ASystemPromptThatAsksForAStrategyLineGetsTheStrategyFormat()
+    {
+        var gateway = new FakeLlmGateway(seed: 2);
+        await using var conversation = await gateway.StartConversationAsync(
+            new LlmConversationOptions("fake-a", "End with `Strategy: <one sentence>` and `Move: <SAN>`.", TimeSpan.FromSeconds(5)), default);
+
+        var reply = await conversation.AskAsync(Prompt, default);
+
+        var lines = reply.Text.Split('\n');
+        Assert.Equal(["Analysis:", "Strategy:", "Plan:", "Expect:", "Watch:"], lines[..5].Select(line => line[..(line.IndexOf(':') + 1)]));
+        Assert.Matches("^Move: (e4|d4)$", lines[5]);
+    }
+
+    [Fact]
     public async Task AnotherSystemPromptGetsTheBareMove()
     {
         var gateway = new FakeLlmGateway(seed: 2);

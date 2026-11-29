@@ -367,7 +367,7 @@ public class PlanPageTests
     }
 
     [Fact]
-    public void TheTablesScrollInsideTableWrapsAndStopIsADangerButton()
+    public void TheTablesSitInAWrapperAndStopIsADangerButton()
     {
         var fake = new FakeBroadcast();
         fake.SeedSchedule("running");
@@ -380,7 +380,8 @@ public class PlanPageTests
         Assert.Contains("btn-danger", cut.Find("[data-testid='schedule-stop']").ClassName);
         Assert.Contains("btn-primary", cut.Find("[data-testid='plan-start-now']").ClassName);
         Assert.NotEmpty(cut.FindAll("table"));
-        Assert.All(cut.FindAll("table"), table => Assert.NotNull(table.Closest(".table-wrap")));
+        // A table scrolls inside a .table-wrap, or fits the screen in a .plan-fit (the broadcast list and its games wrap their text).
+        Assert.All(cut.FindAll("table"), table => Assert.NotNull(table.Closest(".table-wrap, .plan-fit")));
     }
 
     private static int ListCount(FakeBroadcast fake) =>
