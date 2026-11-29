@@ -39,6 +39,25 @@ public sealed class AnthropicKeyTests : IDisposable
     }
 
     [Fact]
+    public void Parse_reads_the_efforts_a_model_supports_in_the_order_the_api_lists_them()
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(
+            """
+            {"data":[
+              {"id":"with","capabilities":{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},"max":{"supported":false}}}},
+              {"id":"without","capabilities":{"effort":{"supported":false}}},
+              {"id":"silent"}
+            ],"has_more":false}
+            """);
+
+        var (models, _, _) = AnthropicModelDiscovery.Parse(json.RootElement);
+
+        Assert.Equal(["low", "medium", "high"], models[0].Efforts);
+        Assert.Null(models[1].Efforts);
+        Assert.Null(models[2].Efforts);
+    }
+
+    [Fact]
     public void The_key_is_stored_encrypted_and_read_back()
     {
         var store = NewStore();
@@ -70,6 +89,8 @@ public sealed class AnthropicKeyTests : IDisposable
         Assert.True(listed.Custom);
         Assert.Contains("Anthropic API", listed.DisplayName);
         Assert.Contains(models!, m => m.Id == "claude-haiku-x");
+        Assert.Equal(["low", "medium", "high"], listed.ReasoningEfforts);
+        Assert.Null(models!.Single(m => m.Id == "claude-haiku-x").ReasoningEfforts);
     }
 
     [Fact]
@@ -177,7 +198,7 @@ public sealed class AnthropicKeyTests : IDisposable
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
             }
 
-            const string json = """{"data":[{"id":"claude-opus-x","display_name":"Claude Opus X"},{"id":"claude-haiku-x","display_name":"Claude Haiku X"}],"has_more":false}""";
+            const string json = """{"data":[{"id":"claude-opus-x","display_name":"Claude Opus X","capabilities":{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true}}}},{"id":"claude-haiku-x","display_name":"Claude Haiku X"}],"has_more":false}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
         }
     }

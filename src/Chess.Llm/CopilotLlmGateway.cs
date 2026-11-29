@@ -126,7 +126,8 @@ public sealed class CopilotLlmGateway(IOptions<CopilotOptions> options, IOptions
             .ToList();
 
         copilot.AddRange(ActiveCustomModels().Select(c => new LlmModelInfo(c.Id, c.DisplayName ?? c.Id, PremiumMultiplier: null, Enabled: true,
-            CustomModelPricing.TokenPrices(c, _arena.Cost.UsdPerAiCredit), Custom: true)));
+            CustomModelPricing.TokenPrices(c, _arena.Cost.UsdPerAiCredit),
+            ReasoningEfforts: CopilotSessionSettings.ListedEfforts(c.ReasoningEfforts), Custom: true)));
         return copilot;
     }
 

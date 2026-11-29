@@ -503,3 +503,9 @@
     100% { transform: translateX(250%); }
 }
 
+
+.bc-last {
+    color: var(--bc-ink);
+    font-weight: 700;
+}
+

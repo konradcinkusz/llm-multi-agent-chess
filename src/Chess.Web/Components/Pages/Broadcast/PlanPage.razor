@@ -217,8 +217,16 @@
     }
     else
     {
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Broadcasts (scrollable table)">
+        <div class="plan-fit">
             <table class="plan-schedules">
+                <colgroup>
+                    <col class="col-name" />
+                    <col class="col-status" />
+                    <col class="col-window" />
+                    <col class="col-games" />
+                    <col class="col-estimate" />
+                    <col class="col-actions" />
+                </colgroup>
                 <thead>
                     <tr>
                         <th>Name</th>
@@ -238,9 +246,11 @@
                             <td>@PlanFormat.Utc(schedule.StartsAt) to @PlanFormat.Utc(schedule.EndsAt)</td>
                             <td class="num">@schedule.SlotsFinished of @schedule.SlotsTotal</td>
                             <td>
-                                @string.Join(", ", schedule.EstimatedPremiumRequests.Select(EstimateText))
+                                <span data-testid="schedule-estimate">@EstimateTotal(schedule.EstimatedPremiumRequests)</span>
                             </td>
                             <td class="plan-row-actions">
+                                <button data-testid="schedule-preview" type="button" class="btn-sm" aria-expanded="@(_previewId == schedule.Id)"
+                                        @onclick="() => TogglePreviewAsync(schedule.Id)">@(_previewId == schedule.Id ? "Hide games" : "Show games")</button>
                                 @if (schedule.Status is ScheduleStatuses.Draft or ScheduleStatuses.Scheduled)
                                 {
                                     <button data-testid="schedule-start" type="button" class="btn-sm btn-primary"
@@ -283,6 +293,95 @@
                                 }
                             </td>
                         </tr>
+                        @if (_previewId == schedule.Id)
+                        {
+                            <tr data-testid="schedule-preview-row">
+                                <td colspan="6">
+                                    @if (_previewError is not null)
+                                    {
+                                        <p class="status-error" role="alert">Could not load the games: @_previewError</p>
+                                    }
+                                    else if (_previewSlots is null)
+                                    {
+                                        <p>Loading games…</p>
+                                    }
+                                    else
+                                    {
+                                        var models = SchedulePreview.Models(schedule.EstimatedPremiumRequests, _previewSlots);
+                                        var games = SchedulePreview.Games(schedule.EstimatedPremiumRequests, _previewSlots);
+                                        var total = SchedulePreview.Total(models);
+                                        <p class="plan-preview-pace">
+                                            @_previewSlots.Count games, one at a time · @(schedule.Pacing.MoveDelayMs / 1000.0) s per move ·
+                                            @PlanFormat.Gap(schedule.Pacing.GameGapSeconds) between games
+                                        </p>
+                                        <p class="plan-preview-total" data-testid="preview-total">
+                                            Estimated cost of the broadcast: <strong>@TournamentFormat.Usd(total.Usd)</strong>
+                                            (@TournamentFormat.Credits(total.Credits))@(total.Unpriced > 0 ? $" · {total.Unpriced} model{(total.Unpriced == 1 ? "" : "s")} without a price, not counted" : "")
+                                        </p>
+
+                                        <h3 class="plan-preview-heading">Cost per model</h3>
+                                        <div class="plan-fit">
+                                            <table class="plan-preview plan-preview-models" data-testid="preview-models">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Model</th>
+                                                        <th class="num">Sides</th>
+                                                        <th class="num">AI credits</th>
+                                                        <th class="num">USD</th>
+                                                        <th>Basis</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    @foreach (var model in models)
+                                                    {
+                                                        <tr data-testid="preview-model">
+                                                            <td>@ShortName(model.ModelId)</td>
+                                                            <td class="num">@model.Sides</td>
+                                                            <td class="num">@(model.Credits is null ? "price unknown" : TournamentFormat.Credits(model.Credits))</td>
+                                                            <td class="num">@(model.Usd is null ? "price unknown" : TournamentFormat.Usd(model.Usd))</td>
+                                                            <td>@TournamentFormat.Basis(model.Basis, model.SampleMoves)</td>
+                                                        </tr>
+                                                    }
+                                                </tbody>
+                                            </table>
+                                        </div>
+
+                                        <h3 class="plan-preview-heading">Games</h3>
+                                        <div class="plan-fit">
+                                            <table class="plan-preview plan-preview-games">
+                                                <thead>
+                                                    <tr>
+                                                        <th class="num">#</th>
+                                                        <th>Starts (UTC)</th>
+                                                        <th>White</th>
+                                                        <th>Black</th>
+                                                        <th class="num">Cost</th>
+                                                        <th>State</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    @foreach (var game in games)
+                                                    {
+                                                        <tr data-testid="preview-slot">
+                                                            <td class="num">@(game.Slot.Index + 1)</td>
+                                                            <td>@PlanFormat.Utc(game.Slot.PlannedStart)</td>
+                                                            <td data-testid="preview-white">@ShortName(game.Slot.White.ModelId)</td>
+                                                            <td data-testid="preview-black">@ShortName(game.Slot.Black.ModelId)</td>
+                                                            <td class="num" data-testid="preview-cost">@(game.Usd is null ? "price unknown" : TournamentFormat.Usd(game.Usd))</td>
+                                                            <td>@PlanFormat.SlotState(game.Slot.State)</td>
+                                                        </tr>
+                                                    }
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        <p class="plan-preview-note">
+                                            An estimate, not a bill: @AssumedPlies plies at the assumed tokens per move, priced from each model's price list. A game's cost is
+                                            its two models' estimate shared over the sides they play.
+                                        </p>
+                                    }
+                                </td>
+                            </tr>
+                        }
                     }
                 </tbody>
             </table>
@@ -343,6 +442,11 @@
     private Guid? _confirmStop;
 
     private IReadOnlyList<ScheduleDto>? _schedules;
+
+    // The broadcast whose games are listed under its row, and what was read for it.
+    private Guid? _previewId;
+    private IReadOnlyList<SlotDto>? _previewSlots;
+    private string? _previewError;
     private string? _scheduleError;
     private string? _actionError;
     private bool _busy;
@@ -370,6 +474,47 @@
 
         await LoadCostInputsAsync();
         await ReloadSchedulesAsync();
+        SeedDefaultGames();
+        if (_schedules?.FirstOrDefault(schedule => schedule.Status is ScheduleStatuses.Draft or ScheduleStatuses.Scheduled
+                or ScheduleStatuses.Running or ScheduleStatuses.Paused) is { } open)
+        {
+            await TogglePreviewAsync(open.Id);
+        }
+    }
+
+    private const int DefaultGameCount = 10;
+
+    /// <summary>
+    /// A new plan starts with ten games between effort variants of the cheapest model (Haiku when it is listed), so the page
+    /// is useful on first visit. Nothing is added once the user has games on screen.
+    /// </summary>
+    private void SeedDefaultGames()
+    {
+        if (_slots.Count > 0 || _choices.Count == 0)
+        {
+            return;
+        }
+
+        var model = _choices.FirstOrDefault(m => m.Id.Contains("haiku-5.5", StringComparison.OrdinalIgnoreCase))
+            ?? _choices.FirstOrDefault(m => m.Id.Contains("haiku", StringComparison.OrdinalIgnoreCase))
+            ?? _choices.OrderBy(m => m.PremiumMultiplier ?? double.MaxValue).First();
+        var players = EffortsOf(model).Take(5).Select(effort => PromptStyleChoices.Player(model.Id, effort, PlayerId.DefaultStyle)).ToList();
+        var pairs = players.SelectMany((white, i) => players.Skip(i + 1).Select(black => (white, black))).ToList();
+        if (pairs.Count == 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < DefaultGameCount; i++)
+        {
+            var (white, black) = pairs[i % pairs.Count];
+            if ((i / pairs.Count) % 2 == 1)
+            {
+                (white, black) = (black, white);
+            }
+
+            _slots.Add(new ScheduleGame(new PlayerSpec("llm", white), new PlayerSpec("llm", black)));
+        }
     }
 
     protected override void OnAfterRender(bool firstRender)
@@ -534,6 +679,35 @@
     /// <summary>The model a player plays as, with the player's id, so its prices are looked up under that player.</summary>
     private ModelDto? Find(string playerId) => PromptStyleChoices.Find(_models, playerId);
 
+    /// <summary>Shows or hides the games of a broadcast under its row. They are read each time the list is opened, so they are current.</summary>
+    private async Task TogglePreviewAsync(Guid id)
+    {
+        if (_previewId == id)
+        {
+            _previewId = null;
+            return;
+        }
+
+        _previewId = id;
+        _previewSlots = null;
+        _previewError = null;
+        try
+        {
+            var detail = await _broadcast.GetScheduleAsync(id);
+            if (_previewId == id)
+            {
+                _previewSlots = detail.Slots.OrderBy(slot => slot.Index).ToList();
+            }
+        }
+        catch (Exception ex) when (ApiFailure.IsFailure(ex, CancellationToken.None))
+        {
+            if (_previewId == id)
+            {
+                _previewError = ApiFailure.Describe(ex);
+            }
+        }
+    }
+
     /// <summary>The player's model, then its style when it is not classic, then its reasoning effort.</summary>
     private string NameOf(string playerId)
     {
@@ -551,7 +725,21 @@
             : estimate.EstimatedAiCredits is { } credits
                 ? $"{TournamentFormat.Credits(credits)} ({TournamentFormat.Usd(estimate.EstimatedUsd)})"
                 : "price unknown";
-        return $"{NameOf(estimate.ModelId)}: {(IsRandom(estimate.ModelId) ? "" : premium)}{cost}";
+        return $"{ShortName(estimate.ModelId)}: {(IsRandom(estimate.ModelId) ? "" : premium)}{cost}";
+    }
+
+    /// <summary>The name of a model without the " (Anthropic API)" mark, which every line of a list would repeat.</summary>
+    private string ShortName(string playerId) => NameOf(playerId).Replace(" (Anthropic API)", "", StringComparison.Ordinal);
+
+    /// <summary>The first line of a row's estimate: the sum over every model that has a price, and how many have none.</summary>
+    private string EstimateTotal(IReadOnlyList<ModelPremiumEstimateDto> estimates)
+    {
+        var priced = estimates.Where(e => !IsRandom(e.ModelId) && e.EstimatedAiCredits is not null).ToList();
+        var unpriced = estimates.Count(e => !IsRandom(e.ModelId) && e.EstimatedAiCredits is null);
+        var total = priced.Count == 0
+            ? "No price known"
+            : $"Total: {TournamentFormat.Credits(priced.Sum(e => e.EstimatedAiCredits!.Value))} ({TournamentFormat.Usd(priced.Sum(e => e.EstimatedUsd ?? 0))})";
+        return unpriced > 0 && priced.Count > 0 ? $"{total} · {unpriced} without a price" : total;
     }
 
     private void ToggleStyle(string styleId, object? selected)

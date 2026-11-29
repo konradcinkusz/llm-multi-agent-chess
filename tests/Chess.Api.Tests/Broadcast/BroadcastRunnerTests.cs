@@ -78,6 +78,21 @@ public class BroadcastRunnerTests
     }
 
     [Fact]
+    public async Task AfterARestartARunningScheduleIsPausedUntilTheOwnerResumes()
+    {
+        await using var h = new RunnerHarness();
+        var id = await h.SeedScheduleAsync(ScheduleStatus.Running, MoveDelayMs, GapSeconds, (RandomPlayer, RandomPlayer));
+
+        await h.Runner.StartAsync(CancellationToken.None);
+        for (var i = 0; i < 500 && (await h.ScheduleAsync(id)).Status != ScheduleStatus.Paused; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(ScheduleStatus.Paused, (await h.ScheduleAsync(id)).Status);
+    }
+
+    [Fact]
     public async Task AfterARestartTheInterruptedSlotIsSkippedAndThePlayResumesAtTheNext()
     {
         await using var h = new RunnerHarness();

@@ -59,7 +59,7 @@ public sealed class FakeLlmGateway(int seed = 1, TimeSpan? latency = null, IEnum
             new LlmModelInfo(FakeAId, "Fake A", 0, true, FakePrices, FakeEfforts, DefaultEffort),
             new LlmModelInfo(FakeBId, "Fake B", 0, true, FakePrices, FakeEfforts, DefaultEffort),
             .. _customModels.Concat(runtimeModels?.Current ?? []).Select(c => new LlmModelInfo(c.Id, c.DisplayName ?? c.Id, PremiumMultiplier: null, Enabled: true,
-                CustomModelPricing.TokenPrices(c, usdPerAiCredit), Custom: true)),
+                CustomModelPricing.TokenPrices(c, usdPerAiCredit), CopilotSessionSettings.ListedEfforts(c.ReasoningEfforts), Custom: true)),
         ];
         return Task.FromResult(models);
     }

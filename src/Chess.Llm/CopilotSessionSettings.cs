@@ -12,9 +12,12 @@ internal static class CopilotSessionSettings
     public static SessionConfig ForCopilotModel(LlmConversationOptions options) =>
         Create(options, model: options.ModelId, provider: null);
 
-    /// <summary>A custom model: the SDK's bring-your-own-key provider, with no Copilot model id.</summary>
+    /// <summary>
+    /// A custom model: the SDK's bring-your-own-key provider. The session's model is the provider's own model name: with no
+    /// model the runtime resolves none and the provider answers 404 (Anthropic: "Model not found"), even for a model its key lists.
+    /// </summary>
     public static SessionConfig ForCustomModel(LlmConversationOptions options, CustomModelOptions custom) =>
-        Create(options, model: null, provider: ProviderFor(custom));
+        Create(options, model: custom.Model, provider: ProviderFor(custom));
 
     private static ProviderConfig ProviderFor(CustomModelOptions custom)
     {

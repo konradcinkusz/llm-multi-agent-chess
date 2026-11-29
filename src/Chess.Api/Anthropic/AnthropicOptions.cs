@@ -12,6 +12,12 @@ public sealed class AnthropicOptions
     /// </summary>
     public string? KeyFolder { get; set; }
 
+    /// <summary>
+    /// Prices that replace or add to the built-in table (<see cref="AnthropicPricing"/>), by model id:
+    /// <c>Arena:Anthropic:Prices:claude-haiku-5-5:UsdPerMillionInput</c> and <c>:UsdPerMillionOutput</c>.
+    /// </summary>
+    public Dictionary<string, AnthropicPrice> Prices { get; set; } = new(StringComparer.Ordinal);
+
     /// <summary>The longest wait for the Anthropic API when the key is saved or the models are refreshed.</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(20);
 }

@@ -404,15 +404,38 @@ public sealed class BroadcastRunner(
         }
 
         var slots = await db.BroadcastSlots.Where(s => s.ScheduleId == scheduleId).OrderBy(s => s.Index).ToListAsync(ct);
-        RetimeSlots(schedule, slots, leftSlotId, endedAt, firstStart, gap);
+        RetimeSlots(schedule, slots, leftSlotId, endedAt, firstStart, gap, await PlayedLengthAsync(db, slots, ct));
         await db.SaveChangesAsync(ct);
         signals.Publish();
     }
 
-    /// <summary>The arithmetic of <see cref="RetimeAsync"/>, on slots already loaded; the caller saves.</summary>
+    /// <summary>
+    /// The mean time the schedule's finished games really took (start to finish of the game), or null before one has finished.
+    /// The planner's 80 plies at 44 s is a guess; once games have been played, the games still to play are laid out by what they took.
+    /// </summary>
+    private static async Task<TimeSpan?> PlayedLengthAsync(ArenaDbContext db, List<BroadcastSlotEntity> slots, CancellationToken ct)
+    {
+        var finishedGames = slots.Where(s => s.State == SlotState.Finished && s.GameId is not null).Select(s => s.GameId!.Value).ToList();
+        if (finishedGames.Count == 0)
+        {
+            return null;
+        }
+
+        var spans = await db.Games
+            .Where(g => finishedGames.Contains(g.Id) && g.StartedAt != null && g.FinishedAt != null)
+            .Select(g => new { g.StartedAt, g.FinishedAt })
+            .ToListAsync(ct);
+        var lengths = spans.Select(g => g.FinishedAt!.Value - g.StartedAt!.Value).Where(length => length > TimeSpan.Zero).ToList();
+        return lengths.Count == 0 ? null : TimeSpan.FromTicks((long)lengths.Average(length => length.Ticks));
+    }
+
+    /// <summary>
+    /// The arithmetic of <see cref="RetimeAsync"/>, on slots already loaded; the caller saves. Each pending game is laid out
+    /// at <paramref name="playedLength"/> when games have been played, and at its own planned length otherwise.
+    /// </summary>
     private static void RetimeSlots(
         BroadcastScheduleEntity schedule, List<BroadcastSlotEntity> slots, Guid? leftSlotId,
-        DateTimeOffset endedAt, DateTimeOffset firstStart, TimeSpan gap)
+        DateTimeOffset endedAt, DateTimeOffset firstStart, TimeSpan gap, TimeSpan? playedLength = null)
     {
         if (leftSlotId is { } leftId && slots.FirstOrDefault(s => s.Id == leftId) is { } left)
         {
@@ -422,7 +445,7 @@ public sealed class BroadcastRunner(
         var next = firstStart;
         foreach (var slot in slots.Where(s => s.State == SlotState.Pending))
         {
-            var length = slot.PlannedEnd - slot.PlannedStart;
+            var length = playedLength ?? slot.PlannedEnd - slot.PlannedStart;
             slot.PlannedStart = next;
             slot.PlannedEnd = next + length;
             next = slot.PlannedEnd + gap;
@@ -519,16 +542,22 @@ public sealed class BroadcastRunner(
             slot.Note = InterruptedNote;
         }
 
-        // The pending slots were planned for a clock that has moved on: they play at once, so re-time them from now.
+        // After a restart nothing plays until the owner presses Resume or Start. The pending slots were planned for a
+        // clock that has moved on, so they are re-timed from now.
         foreach (var schedule in active)
         {
+            if (schedule.Status == ScheduleStatus.Running)
+            {
+                schedule.Status = ScheduleStatus.Paused;
+            }
+
             var slots = await db.BroadcastSlots.Where(s => s.ScheduleId == schedule.Id).OrderBy(s => s.Index).ToListAsync(ct);
             var left = interrupted.FirstOrDefault(s => s.ScheduleId == schedule.Id);
             RetimeSlots(schedule, slots, left?.Id, now, now, TimeSpan.FromSeconds(schedule.GameGapSeconds));
         }
 
         await db.SaveChangesAsync(ct);
-        signals.SetPaused(active.Any(s => s.Status == ScheduleStatus.Paused));
+        signals.SetPaused(active.Count > 0);
         if (interrupted.Count > 0)
         {
             logger.LogWarning("{Count} broadcast slot(s) were interrupted by a restart and are skipped", interrupted.Count);
