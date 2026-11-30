@@ -55,9 +55,6 @@
     margin: 0 0 var(--space-2);
 }
 
-.plan-preview .num {
-    text-align: right;
-}
 
 /* The broadcast list and the games under a row fit the screen: no scroll box, text wraps, columns have set shares. */
 .plan-fit {
@@ -99,10 +96,19 @@
     font-weight: 600;
 }
 
-.plan-preview th:first-child,
-.plan-preview td:first-child {
-    width: 3em;
-}
+/* The two tables under a broadcast set their column shares by the <col> elements, so a long model name wraps in its own column. */
+.plan-preview-models .col-model { width: 32%; }
+.plan-preview-models .col-sides { width: 9%; }
+.plan-preview-models .col-credits { width: 17%; }
+.plan-preview-models .col-usd { width: 12%; }
+.plan-preview-models .col-basis { width: 30%; }
+
+.plan-preview-games .col-number { width: 5%; }
+.plan-preview-games .col-starts { width: 13%; }
+.plan-preview-games .col-white { width: 28%; }
+.plan-preview-games .col-black { width: 28%; }
+.plan-preview-games .col-cost { width: 14%; }
+.plan-preview-games .col-state { width: 12%; }
 
 /* A flex cell would leave the table's column grid: the buttons of a row sit inline in the cell and wrap there. */
 .plan-fit .plan-row-actions {

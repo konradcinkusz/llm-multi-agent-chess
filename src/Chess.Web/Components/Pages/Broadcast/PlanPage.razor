@@ -322,6 +322,13 @@
                                         <h3 class="plan-preview-heading">Cost per model</h3>
                                         <div class="plan-fit">
                                             <table class="plan-preview plan-preview-models" data-testid="preview-models">
+                                                <colgroup>
+                                                    <col class="col-model" />
+                                                    <col class="col-sides" />
+                                                    <col class="col-credits" />
+                                                    <col class="col-usd" />
+                                                    <col class="col-basis" />
+                                                </colgroup>
                                                 <thead>
                                                     <tr>
                                                         <th>Model</th>
@@ -349,6 +356,14 @@
                                         <h3 class="plan-preview-heading">Games</h3>
                                         <div class="plan-fit">
                                             <table class="plan-preview plan-preview-games">
+                                                <colgroup>
+                                                    <col class="col-number" />
+                                                    <col class="col-starts" />
+                                                    <col class="col-white" />
+                                                    <col class="col-black" />
+                                                    <col class="col-cost" />
+                                                    <col class="col-state" />
+                                                </colgroup>
                                                 <thead>
                                                     <tr>
                                                         <th class="num">#</th>
@@ -365,8 +380,8 @@
                                                         <tr data-testid="preview-slot">
                                                             <td class="num">@(game.Slot.Index + 1)</td>
                                                             <td>@PlanFormat.Utc(game.Slot.PlannedStart)</td>
-                                                            <td data-testid="preview-white">@ShortName(game.Slot.White.ModelId)</td>
-                                                            <td data-testid="preview-black">@ShortName(game.Slot.Black.ModelId)</td>
+                                                            <td data-testid="preview-white">@WithMode(game.Slot.White.ModelId)</td>
+                                                            <td data-testid="preview-black">@WithMode(game.Slot.Black.ModelId)</td>
                                                             <td class="num" data-testid="preview-cost">@(game.Usd is null ? "price unknown" : TournamentFormat.Usd(game.Usd))</td>
                                                             <td>@PlanFormat.SlotState(game.Slot.State)</td>
                                                         </tr>
@@ -727,6 +742,26 @@
                 : "price unknown";
         return $"{ShortName(estimate.ModelId)}: {(IsRandom(estimate.ModelId) ? "" : premium)}{cost}";
     }
+
+    /// <summary>
+    /// A player as the games list names it: the model, its reasoning effort and its mode (the prompt style), always including the
+    /// default one, so every game says how it is played. The random player has neither.
+    /// </summary>
+    private string WithMode(string playerId)
+    {
+        var player = PlayerId.Parse(playerId);
+        var model = ShortModel(player.Model);
+        if (IsRandom(playerId))
+        {
+            return model;
+        }
+
+        return string.Join(" · ", new[] { model, player.Effort, _styles.FirstOrDefault(style => style.Id == player.Style)?.DisplayName ?? player.Style }
+            .Where(part => !string.IsNullOrEmpty(part)));
+    }
+
+    private string ShortModel(string modelId) =>
+        (_models?.FirstOrDefault(model => model.Id == modelId)?.DisplayName ?? modelId).Replace(" (Anthropic API)", "", StringComparison.Ordinal);
 
     /// <summary>The name of a model without the " (Anthropic API)" mark, which every line of a list would repeat.</summary>
     private string ShortName(string playerId) => NameOf(playerId).Replace(" (Anthropic API)", "", StringComparison.Ordinal);

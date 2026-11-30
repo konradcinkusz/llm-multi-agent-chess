@@ -26,6 +26,13 @@ public static class LiveBroadcastView
         return displayName;
     }
 
+    /// <summary>
+    /// The name of a side on the stage: the model, then its reasoning effort when it has one, then its prompt style (the mode),
+    /// joined by dots: "Claude Sonnet 5.5 · medium · Think, then move".
+    /// </summary>
+    public static string SideName(string modelName, string? effort, string? styleName) =>
+        string.Join(" · ", new[] { modelName, effort, styleName }.Where(part => !string.IsNullOrEmpty(part)));
+
     /// <summary>How many full moves the move tail shows.</summary>
     public const int MoveTailRows = 6;
 

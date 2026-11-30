@@ -270,6 +270,15 @@ The owner's rules, prices and keys are in [docs/REQUESTS.md](REQUESTS.md). This 
 
 **Between games.** While the broadcast is **running** and no game is on the schedule's slot, the `/broadcast` page keeps the game that just finished on the board with its result ("Last game: X won (1-0)") and shows the next game's players and a countdown to its start. It plays no replay.
 
+**How a side is named, and the notes of a strategy player.** Each side on the stage, in "Up next" and on the intermission card is
+named with its model, its reasoning effort when it has one, and its mode, which is the prompt style: "Claude Sonnet 5.5 · medium ·
+Think, then move". The default style shows as "Classic". The random player has no effort and no mode. The games list on
+`/broadcast/plan` names the players the same way. A side that plays the `strategy` style also has a **notes panel** under the moves, shown only with `/broadcast?notes=true` because the panels make the stage taller (without it the page does not read the notes at all)
+("White notes · …", or "Black notes"): its *Strategy*, *Plan*, *Expect* and *Watch* lines from its newest legal reply. They are read
+from the attempts of the game (`GET /api/attempts?gameId=…&legal=true`), so they are the model's own text, cut at 250 characters,
+and they update after every move played; before its first move the panel says "No notes yet." A failed read leaves the notes that
+are shown. Players of the other styles have no panel, and the portrait layout (`?view=mobile`) leaves the panels out.
+
 **What the stage shows of a request.** The status line names the payer while the request's game is on the board
 ("Requested by Ana · Move 12 · GPT is thinking…"). The stage shows no request queue, menu or rejections, and a viewer's
 message text is never shown on the stream.

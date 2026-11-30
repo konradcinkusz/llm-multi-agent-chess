@@ -99,4 +99,12 @@ public class LiveBroadcastViewTests
         Assert.Matches(@"^\d{2}:\d{2}$", LiveBroadcastView.StartText(now, now.Next[0]));
         Assert.Equal("??:??", LiveBroadcastView.StartText(now, now.Next[1]));
     }
+
+    [Theory]
+    [InlineData("GPT", "medium", "Think, then move", "GPT · medium · Think, then move")]
+    [InlineData("GPT", null, "Classic", "GPT · Classic")]
+    [InlineData("GPT", "high", null, "GPT · high")]
+    [InlineData("GPT", "", "", "GPT")]
+    public void ASideIsNamedWithItsEffortAndItsMode(string model, string? effort, string? style, string expected) =>
+        Assert.Equal(expected, LiveBroadcastView.SideName(model, effort, style));
 }

@@ -71,6 +71,14 @@ internal sealed class LiveBroadcastServer
     /// <summary>What GET /api/games answers, for the replays. Null is a 404.</summary>
     public string? Games { get; set; }
 
+    /// <summary>What GET /api/prompt-styles answers.</summary>
+    public string PromptStyles { get; set; } = LiveFixtures.PromptStyles;
+
+    /// <summary>What GET /api/attempts answers, for the notes of a strategy player. Null is a 404; <see cref="AttemptsFail"/> is a 500.</summary>
+    public string? Attempts { get; set; }
+
+    public bool AttemptsFail { get; set; }
+
     /// <summary>When true, GET /api/games never finishes its body, so the replay loop stays at its lookup.</summary>
     public bool GamesHang { get; set; }
 
@@ -143,6 +151,21 @@ internal sealed class LiveBroadcastServer
             return Canned.Json(Models);
         }
 
+        if (route == "GET /api/prompt-styles")
+        {
+            return Canned.Json(PromptStyles);
+        }
+
+        if (request.Method == "GET" && request.Target.StartsWith("/api/attempts?", StringComparison.Ordinal))
+        {
+            if (AttemptsFail)
+            {
+                return Canned.Json("{}", HttpStatusCode.InternalServerError);
+            }
+
+            return Attempts is null ? Canned.Json("{}", HttpStatusCode.NotFound) : Canned.Json(Attempts);
+        }
+
         if (route == "GET /api/requests/queue")
         {
             if (QueueFails)
@@ -195,6 +218,25 @@ internal static class LiveFixtures
           {"id":"random","displayName":"Random","premiumMultiplier":null,"enabled":true}
         ]
         """;
+
+    public const string PromptStyles = """
+        [
+          {"id":"classic","displayName":"Classic","description":"","perMoveConversation":false,"version":"v"},
+          {"id":"think","displayName":"Think, then move","description":"","perMoveConversation":true,"version":"v"},
+          {"id":"strategy","displayName":"Strategy notes","description":"","perMoveConversation":true,"version":"v"}
+        ]
+        """;
+
+    /// <summary>One legal attempt as GET /api/attempts reports it; the page of attempts holds the newest first.</summary>
+    public static string Attempt(int ply, string modelId, string rawReply) =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            gameId = LiveBroadcastServer.GameId, ply, number = 1, modelId, prompt = "p", rawReply, parsedSan = "e4", legal = true,
+            latencyMs = 100, error = (string?)null, createdAt = "2026-10-24T18:00:01Z",
+        }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+
+    public static string AttemptPage(params string[] attempts) =>
+        $$"""{"items":[{{string.Join(',', attempts)}}],"page":1,"pageSize":50,"total":{{attempts.Length}}}""";
 
     /// <summary>Ten models, so the default and ?top= cuts are both visible. Arena score falls with the index.</summary>
     public static readonly IReadOnlyList<(string Id, string Name)> Ratings =

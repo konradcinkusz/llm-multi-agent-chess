@@ -69,13 +69,13 @@ internal sealed class FakeBroadcast
         }
     }
 
-    public Guid SeedSchedule(string status, string name = "Spring day")
+    public Guid SeedSchedule(string status, string name = "Spring day", string white = "gpt", string black = "claude")
     {
         var id = Guid.NewGuid();
         var slots = new List<SlotDto>
         {
-            Slot(0, "gpt", "claude", new DateTimeOffset(2026, 10, 24, 10, 0, 0, TimeSpan.Zero)),
-            Slot(1, "claude", "gpt", new DateTimeOffset(2026, 10, 24, 11, 0, 0, TimeSpan.Zero)),
+            Slot(0, white, black, new DateTimeOffset(2026, 10, 24, 10, 0, 0, TimeSpan.Zero)),
+            Slot(1, black, white, new DateTimeOffset(2026, 10, 24, 11, 0, 0, TimeSpan.Zero)),
         };
         lock (_gate)
         {
@@ -142,6 +142,11 @@ internal sealed class FakeBroadcast
             && Guid.TryParse(parts[3], out var id) && _schedules.TryGetValue(id, out var stored))
         {
             var action = parts.Length == 5 ? parts[4] : "";
+            if (request.Method == "GET" && action == "")
+            {
+                return Canned.Json(JsonSerializer.Serialize(Detail(id, stored), Json));
+            }
+
             if (request.Method == "DELETE" && action == "")
             {
                 return Delete(id, stored);
