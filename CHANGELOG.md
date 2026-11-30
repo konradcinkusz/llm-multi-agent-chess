@@ -10,6 +10,9 @@ Everything merged to `main` since 0.1.0, and the work of the session branch that
 
 ### Added
 
+- **A short README, a logo and the standard badge row.** The README is now the description, the quickstart and a Documentation
+  table. Its reference sections moved, unchanged, into `docs/`: PAGES, PROMPT-STYLES, COST, PUBLIC-SITE, CONFIGURATION,
+  TROUBLESHOOTING and TESTING. The badges follow the estate's README-BADGES standard, and there is a bug report form.
 - **The `strategy` prompt style.** As `board`, plus notes the model writes for itself and reads on its next move: a long-term
   strategy, a plan of its next moves, the reply it expected and the threats to watch, with the opponent's actual last move and
   its last four earlier plans. The other styles are unchanged, and so are their versions (ADR-018).
@@ -122,6 +125,9 @@ repository.
 
 ### Added
 
+- **A short README, a logo and the standard badge row.** The README is now the description, the quickstart and a Documentation
+  table. Its reference sections moved, unchanged, into `docs/`: PAGES, PROMPT-STYLES, COST, PUBLIC-SITE, CONFIGURATION,
+  TROUBLESHOOTING and TESTING. The badges follow the estate's README-BADGES standard, and there is a bug report form.
 - **Arena app.** A local .NET 10 solution: an Aspire AppHost that starts PostgreSQL in a container, the API on
   `http://127.0.0.1:5080`, and the Blazor web app on `http://localhost:5070`. A `fake` launch profile runs without Docker or a
   Copilot login.
