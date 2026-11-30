@@ -1,6 +1,7 @@
 using Chess.Api.Anthropic;
 using Chess.Api.Benchmarks;
 using Chess.Api.Broadcast;
+using Chess.Api.Reports;
 using Chess.Api.Requests;
 using Chess.Api.Requests.YouTube;
 using Chess.Api.Usage;
@@ -20,6 +21,7 @@ builder.AddAnthropic();
 builder.AddAttempts();
 builder.AddMoveQualityPipeline();
 builder.AddBroadcast();
+builder.AddReports();
 builder.AddRequests();
 builder.AddYouTubeIntake();
 
@@ -36,6 +38,7 @@ api.MapRatingEndpoints();
 api.MapResultEndpoints();
 api.MapAttemptEndpoints();
 api.MapUsageEndpoints();
+api.MapReportEndpoints();
 api.MapBroadcastEndpoints();
 api.MapRequestEndpoints();
 app.Run();

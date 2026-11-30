@@ -289,3 +289,9 @@ freeze the stage. While the broadcast cannot be read the header shows "Reconnect
 
 **Admin.** `/admin/requests` lists what plays, what is queued and what finished recently, with cancel for a queued request. It is
 not in the navigation: open it by its address, `http://localhost:5070/admin/requests`. It has a simulate form in Mock mode only.
+
+**Game reports.** After each game of the broadcast a report can be posted as a comment on the issue that lists the broadcast: the
+figures of the game (Stockfish's centipawn loss per side, the costliest moves, time per move, cost) and a short commentary from a
+model. It is a separate process, `Chess.Reporter`, started by the AppHost when `Reporter:Issue` is set; it never touches the
+stage or the schedule. See [Game reports on GitHub](../README.md#game-reports-on-github) for the setup, the dry run and what it
+posts. The comment is public and posted as the account `gh` is logged in to.

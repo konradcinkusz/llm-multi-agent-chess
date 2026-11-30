@@ -44,6 +44,7 @@ The web app is the only thing a browser talks to; it reads the API over HTTP and
 - [How ratings work](#how-ratings-work)
 - [Prompt styles](#prompt-styles)
 - [Broadcast mode (24 h channel)](#broadcast-mode-24-h-channel)
+- [Game reports on GitHub](#game-reports-on-github)
 - [Viewer-paid games](#viewer-paid-games)
 - [Public results site](#public-results-site)
 - [Benchmark your own model](#benchmark-your-own-model)
@@ -169,6 +170,61 @@ Broadcast mode plans a day of games in advance, plays them one at a time with pa
 The planner (`/broadcast/plan`) takes the games one by one, with no dates, and shows the estimated cost of the whole broadcast. Each saved broadcast lists its games with the estimated cost of every game, every model and the whole broadcast. Press Start once, and the games play through its slots in order, one game at a time. After a restart the day is paused: press Resume to continue at its next unfinished slot.
 
 The full runbook is [docs/BROADCAST.md](docs/BROADCAST.md): planning, OBS setup, YouTube settings, keeping the machine awake, and what happens on a restart or a Copilot outage.
+
+## Game reports on GitHub
+
+After each broadcast game the arena can comment on a GitHub issue (the one that lists the broadcast, for example "Broadcast
+schedule: 30 November – 6 December 2026") with a report of the game: the result, per side the average centipawn loss, the
+best moves, inaccuracies, mistakes and blunders (Stockfish's, so it needs Stockfish), the time per move, the cost, the
+costliest moves with what Stockfish saw in them (the evaluation before and after the move, the line it would have played and the line
+that punishes the move played), and a short commentary that a model writes from those figures, those lines and the PGN. The commentary is the model's
+text and says so; it is not an engine verdict, and the model is told to state nothing that the figures and the moves do not show.
+A game that ends with no decided result (`*`) or as `interrupted` is not reported, like a game left out of the public site.
+
+It is its own process, `Chess.Reporter`, so the Aspire dashboard shows it as a resource of its own (`reporter`) with its own log,
+beside `api` and `web`. It looks at the broadcast every 30 seconds, asks the API for the report of each finished game
+(`POST /api/games/{id}/report`) and posts it with the GitHub CLI, as the account `gh` is logged in to. It runs only when
+`Reporter:Issue` is set, and never on the `fake` profile.
+
+```bash
+gh auth status
+dotnet user-secrets set "Reporter:Issue" "144" --project src/Chess.AppHost
+dotnet run --project src/Chess.AppHost
+```
+
+- **A comment is public and posted as you.** To see what would be posted first, set `Reporter:DryRun` to `true`: the report is
+  written to the reporter's log and nothing is posted.
+- **Each game is commented once.** Every comment starts with a hidden line, `<!-- arena-report:<game id> -->`; the reporter reads
+  the issue's comments to see which games it already has, so a restart or a second machine does not post a game twice. Delete a
+  comment to have its game reported again.
+- **It reports the games that finish after it started.** To report games already played, set `Reporter:Since` to a time before
+  them (`2026-11-30T00:00:00Z`); the games that the issue already has are skipped.
+- **It waits for Stockfish.** The report is built once Stockfish has scored every move of the game, or after
+  `Arena:Reports:AnalysisWait` (10 minutes), with the moves that were scored, and says how many. Without Stockfish the report has
+  no centipawn figures and says so.
+- **The lines are asked for when the report is built.** For each of the costliest moves Stockfish is asked about two positions, the
+  one before the move and the one after it, at the depth of `Analysis:Depth`, and the engine's line is cut to
+  `Arena:Reports:LinePlies` plies. If Stockfish fails on one of them (a hung search is cut after
+  `Analysis:SearchTimeoutSeconds`), the report goes out without the lines and keeps its figures. A score of 10 pawns or more, or a
+  mate, reads "decisive": Stockfish's mate scores are stored as ±1000 centipawns (docs/RATING.md §4), so the two cannot be told apart.
+- **The commentary can fail without failing the report.** If the model does not answer in time, or the gateway is not ready, the
+  report goes out with the figures and a line that says why. It costs one request of the commentary model per game, which is not
+  part of the game's cost and never enters a rating.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `Reporter:Issue` | none | The issue number. Without it nothing runs. Set in the AppHost's user secrets. |
+| `Reporter:Repository` | the repository `gh` finds from the working folder | `owner/name`, when the issue is in another repository. |
+| `Reporter:Since` | the moment the reporter started | Only games that finished at or after it are reported. |
+| `Reporter:DryRun` | `false` | Log the reports and post nothing. |
+| `Reporter:PollSeconds` | `30` | Seconds between two looks at the broadcast. |
+| `Arena:Reports:Model` | `claude-sonnet-4-6` | The model that writes the commentary; empty turns the commentary off. |
+| `Arena:Reports:ReasoningEffort` | none | The model's reasoning effort for the commentary. |
+| `Arena:Reports:Language` | `English` | The language of the commentary. |
+| `Arena:Reports:CommentaryTimeout` | `00:02:00` | How long the commentary may take. |
+| `Arena:Reports:AnalysisWait` | `00:10:00` | How long after a game ends the report waits for Stockfish. |
+| `Arena:Reports:WorstMoves` | `5` | How many of the costliest moves the report lists. |
+| `Arena:Reports:LinePlies` | `6` | Plies of the engine's line shown for each of them, before and after the move; `0` leaves the lines out. |
 
 ## Viewer-paid games
 
@@ -309,6 +365,7 @@ The API reads its settings from `src/Chess.Api/appsettings.json` and from the us
 | `Arena:Cost:UsdPerAiCredit` | `0.01` | The dollar figure shown beside AI credits. |
 | `Analysis:StockfishPath` | empty | Empty means look for Stockfish on `PATH`. |
 | `Analysis:Depth` | `12` | Stockfish search depth. |
+| `Arena:Reports:*`, `Reporter:*` | see the table | The game reports ([Game reports on GitHub](#game-reports-on-github)). |
 | `Arena:Anthropic:KeyFolder` | `llm-chess-arena` in the user's local application data | Where the key saved on the Providers page is kept (`anthropic.key`, encrypted with Data Protection, next to its `keys` folder). Outside the repository. |
 | `Arena:Anthropic:BaseUrl` | `https://api.anthropic.com` | The Anthropic API the key is checked against. |
 | `Arena:Anthropic:Prices:<model id>:UsdPerMillionInput` and `:UsdPerMillionOutput` | built-in table | The price of a model the built-in table lacks or has wrong. Both values are needed. |
@@ -322,7 +379,7 @@ The API listens on <http://127.0.0.1:5080> and every route is under `/api`. The 
 
 | Area | Routes |
 |---|---|
-| Games | `POST /api/games`, `GET /api/games`, `GET /api/games/{id}`, `GET /api/games/{id}/events` (SSE), `GET /api/games/{id}/pgn`, `GET /api/games/{id}/usage`, `DELETE /api/games/{id}` |
+| Games | `POST /api/games`, `GET /api/games`, `GET /api/games/{id}`, `GET /api/games/{id}/events` (SSE), `GET /api/games/{id}/pgn`, `GET /api/games/{id}/usage`, `POST /api/games/{id}/report` (the report of a decided game as Markdown; 409 while the result is undecided or Stockfish has not scored every move), `DELETE /api/games/{id}` |
 | Tournaments | `POST` and `GET /api/tournaments`, `GET` and `DELETE /api/tournaments/{id}` |
 | Benchmarks | `POST` and `GET /api/benchmarks`, `GET /api/benchmarks/{id}`, `GET /api/benchmarks/{id}/report`, `POST /api/benchmarks/{id}/cancel` |
 | Ratings | `GET /api/ratings`, `/api/ratings/history`, `/api/ratings/matrix`, `/api/ratings/pairwise`, `/api/results/breakdown` |
@@ -387,12 +444,13 @@ src/
   Chess.ServiceDefaults/  kernel: OpenTelemetry, /health and /alive, problem details (no domain)
   Chess.Engine/           pure chess rules: FEN, SAN, legal moves, status, PGN
   Chess.Llm/              ILlmGateway, CopilotLlmGateway, FakeLlmGateway (the only project that references the Copilot SDK)
-  Chess.Analysis/         IMoveQualityAnalyzer, Stockfish (UCI) and no-op analyzers
+  Chess.Analysis/         IMoveQualityAnalyzer, IPositionAnalyzer (one position: its score and the engine's line), Stockfish (UCI) and no-op analyzers
   Chess.Rating/           pure rating mathematics (docs/RATING.md): no I/O, no clock, no EF
   Chess.Api/              the one service: players, game runner, tournaments, benchmarks, results and the results archive, broadcast, viewer requests, cost (usage), persistence, endpoints
+  Chess.Reporter/         the game reporter: its own process, comments on a GitHub issue after each broadcast game; reads the API over HTTP, posts with `gh`
   Chess.Web/              Blazor Web App (interactive server rendering): the UI, the public site export and its publishing; talks to the API over HTTP only
 tests/
-  Chess.Engine.Tests/  Chess.Rating.Tests/  Chess.Llm.Tests/  Chess.Api.Tests/  Chess.Web.Tests/
+  Chess.Engine.Tests/  Chess.Rating.Tests/  Chess.Llm.Tests/  Chess.Api.Tests/  Chess.Web.Tests/  Chess.Reporter.Tests/
   Chess.E2E/              Playwright journeys on the fake profile (see Tests and CI)
 results/                  the results archive: one JSON file per rated game; the public site is built from it
 docs/

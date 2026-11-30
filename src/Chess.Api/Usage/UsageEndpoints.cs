@@ -25,14 +25,23 @@ public static class UsageExtensions
         CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
+        var usage = await ReadAsync(db, id, catalog, options.Value.Cost.UsdPerAiCredit, ct);
+        return usage is null
+            ? TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Game not found",
+                detail: $"No game has the id {id}.")
+            : TypedResults.Ok(usage);
+    }
+
+    /// <summary>The tokens and cost of one game per side, or null when there is no such game. Shared by the usage endpoint and the game report.</summary>
+    internal static async Task<GameUsageDto?> ReadAsync(ArenaDbContext db, Guid id, ModelCatalog catalog, double rate, CancellationToken ct)
+    {
         var game = await db.Games.AsNoTracking()
             .Where(g => g.Id == id)
             .Select(g => new { g.WhiteKind, g.WhiteModel, g.BlackKind, g.BlackModel })
             .FirstOrDefaultAsync(ct);
         if (game is null)
         {
-            return TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Game not found",
-                detail: $"No game has the id {id}.");
+            return null;
         }
 
         var attempts = await db.MoveAttempts.AsNoTracking()
@@ -42,13 +51,12 @@ public static class UsageExtensions
 
         // Attempts carry no side of their own: ply 1 is White's first move, so odd plies are White's.
         var listing = await catalog.GetModelsAsync(ct);
-        var rate = options.Value.Cost.UsdPerAiCredit;
         var white = GameCostCalculator.ForSide("white", game.WhiteModel, game.WhiteKind == LlmKind,
             RepliesOf(attempts, ply => ply % 2 == 1), PricesOf(listing.Models, game.WhiteModel), rate);
         var black = GameCostCalculator.ForSide("black", game.BlackModel, game.BlackKind == LlmKind,
             RepliesOf(attempts, ply => ply % 2 == 0), PricesOf(listing.Models, game.BlackModel), rate);
 
-        return TypedResults.Ok(GameCostCalculator.ForGame(id, white, black, rate));
+        return GameCostCalculator.ForGame(id, white, black, rate);
     }
 
     private static IReadOnlyList<GameCostCalculator.ReplyUsage> RepliesOf(IEnumerable<AttemptRow> attempts, Func<int, bool> sideOfPly) =>

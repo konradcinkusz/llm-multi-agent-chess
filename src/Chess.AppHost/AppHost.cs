@@ -95,4 +95,23 @@ else
     }
 }
 
+// Game reports: after each broadcast game the reporter comments on a GitHub issue with the figures and a model's commentary
+// (docs/BROADCAST.md). Opt-in: it runs only when Reporter:Issue is set (AppHost user secrets or an environment variable), and never
+// on the fake profile. It is its own resource, so the dashboard shows it, its log and its state apart from the API.
+if (!fake && builder.Configuration["Reporter:Issue"] is { Length: > 0 } reporterIssue)
+{
+    var reporter = builder.AddDotnetProject("reporter", "../Chess.Reporter/Chess.Reporter.csproj")
+        .WithEnvironment("Reporter__ApiBaseUrl", api.GetEndpoint("http"))
+        .WithEnvironment("Reporter__Issue", reporterIssue)
+        .WaitFor(api);
+
+    foreach (var setting in new[] { "Repository", "Since", "PollSeconds", "DryRun" })
+    {
+        if (builder.Configuration[$"Reporter:{setting}"] is { Length: > 0 } value)
+        {
+            reporter.WithEnvironment($"Reporter__{setting}", value);
+        }
+    }
+}
+
 builder.Build().Run();

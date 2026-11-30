@@ -42,18 +42,23 @@ Architecture reference: [docs/architecture/03-TARGET-ARCHITECTURE.md](docs/archi
 ```
 global.json  Directory.Build.props  Directory.Packages.props  .editorconfig  Chess.sln
 src/
-  Chess.AppHost/          Aspire composition root: PostgreSQL (or ConnectionStrings:chess), Chess.Api, Chess.Web;
+  Chess.AppHost/          Aspire composition root: PostgreSQL (or ConnectionStrings:chess), Chess.Api, Chess.Web, and Chess.Reporter
+                          when `Reporter:Issue` is set (never on the `fake` profile);
                           the `fake` launch profile sets ARENA_FAKE=1 (Llm=Fake, Database=InMemory, no Postgres)
   Chess.ServiceDefaults/  kernel: OpenTelemetry, /health and /alive, problem details, service discovery (<= 400 lines, no domain)
   Chess.Engine/           pure chess rules: FEN, SAN, legal moves, status, PGN writer, tolerant MoveNotation
   Chess.Llm/              ILlmGateway, CopilotLlmGateway, FakeLlmGateway. The ONLY project that references GitHub.Copilot.SDK
-  Chess.Analysis/         IMoveQualityAnalyzer, StockfishAnalyzer (UCI), NoOpMoveQualityAnalyzer
+  Chess.Analysis/         IMoveQualityAnalyzer, IPositionAnalyzer (additive: one position's score and line, for the game report),
+                          StockfishAnalyzer (UCI, implements both), NoOpMoveQualityAnalyzer
   Chess.Rating/           pure rating maths (RATING.md): Bradley-Terry fit, RQC, bootstrap. No I/O, clock or EF
   Chess.Api/              the one service: Players, Games (runner, SSE), Tournaments, Ratings, Results (snapshots, the
                           results archive), Quality (post-game move quality), Attempts, Catalog (models, status), Broadcast
                           (planner, runner, endpoints), Requests (viewer-paid games: menu, quote, ledger, queue, intake,
                           YouTube), Benchmarks (variant runs, schedule, report, Markdown), Usage (game cost and token
                           figures, model prices), Persistence (EF Core, migrations, startup sweep), Contracts (DTOs)
+  Chess.Reporter/         the game reporter, its own process (a console host, no project reference, no package): after each
+                          broadcast game it asks the API for the report (`POST /api/games/{id}/report`, built in Chess.Api/Reports)
+                          and posts it as a comment on a GitHub issue with `gh`. State is the marker line in the issue, not a table
   Chess.Web/              Blazor Web App, interactive server rendering. Api/ holds its own DTO copies, the typed
                           ArenaApiClient and the SSE GameEventsClient. Components/: Layout, Charts (pure SVG),
                           Shared (ChessBoardSvg, StatusStrip, Game: player bars, move table, engine log, usage summary),
@@ -62,7 +67,7 @@ src/
                           game) and the in-app publishing of the owner's own export to a branch (GitSitePublisher, auto-publish; the public
                           site itself is deployed by `publish-site.yml`)
 tests/
-  Chess.Engine.Tests/  Chess.Rating.Tests/  Chess.Llm.Tests/  Chess.Api.Tests/  Chess.Web.Tests/
+  Chess.Engine.Tests/  Chess.Rating.Tests/  Chess.Llm.Tests/  Chess.Api.Tests/  Chess.Web.Tests/  Chess.Reporter.Tests/
   Chess.E2E/              six Playwright journeys on the fake profile: live game, replay, results, tournament, benchmark, a viewer
                           request on the stage (CI job `e2e`)
 results/                  the results archive: one JSON file per rated game (docs/RESULTS-ARCHIVE.md); CI builds the public site from it
@@ -75,8 +80,8 @@ scripts/                  dev-setup.sh, setup-hooks.sh, smoke-copilot.sh (owner'
 ```
 
 Project references are the allowed edges: `Chess.Api` → ServiceDefaults, Engine, Llm, Analysis,
-Rating; `Chess.Analysis` → Engine; `Chess.Web` → ServiceDefaults; `Chess.AppHost` → Api, Web.
-Llm, Rating and Engine reference no projects. Any other edge is a review finding.
+Rating; `Chess.Analysis` → Engine; `Chess.Web` → ServiceDefaults; `Chess.AppHost` → Api, Web, Reporter (by path, like the others).
+Llm, Rating, Engine and Reporter reference no projects. Any other edge is a review finding.
 
 ## Dependency budget
 
@@ -87,6 +92,7 @@ Llm, Rating and Engine reference no projects. Any other edge is a review finding
 | Chess.Analysis | none (Stockfish is an external binary) |
 | Chess.Api | EF Core, `Npgsql.EntityFrameworkCore.PostgreSQL`, `Microsoft.EntityFrameworkCore.InMemory`. `Microsoft.EntityFrameworkCore.Design` is build tooling only (`dotnet ef`), not a runtime dependency |
 | Chess.ServiceDefaults | OpenTelemetry.*, `Microsoft.Extensions.ServiceDiscovery`, `Microsoft.Extensions.Http.Resilience` |
+| Chess.Reporter | none beyond the ASP.NET Core shared framework (hosting and `HttpClient`); it talks to the API over HTTP and to GitHub through the `gh` CLI |
 | Chess.Web | none beyond the ASP.NET Core shared framework. No JS dependencies, no component library, no chess library |
 | Chess.AppHost | `Aspire.Hosting.AppHost`, `Aspire.Hosting.Dotnet`, `Aspire.Hosting.PostgreSQL` |
 | tests | xUnit, `Microsoft.AspNetCore.Mvc.Testing`, `bunit`, `Microsoft.Playwright` |
@@ -110,6 +116,9 @@ These hold on `main`. The CI jobs named in brackets enforce the ones they name.
 - Cost never enters the rating. `Chess.Rating` takes no cost input, and latency, tokens and cost stay out of `R`, `Q` and `RQC` (RATING.md §8). Cost is AI credits, with a dollar figure at `Arena:Cost:UsdPerAiCredit`.
 - The public site has no script. No page of the static export carries a `<script>` element or refers to Blazor. [Tests: `Chess.Web.Tests` `SiteExportTests.No_page_has_a_script_or_a_blazor_reference`]
 - Site publishing never touches `main` or the working tree. The publisher works in its own folder (`Arena:Site:WorkDir`) and refuses a folder inside the repository the app runs from.
+- A game report is posted at most once per game and only for a game with a decided result. The reporter keeps no state: every comment
+  starts with `<!-- arena-report:<game id> -->` and the issue itself says which games it has. It runs only when `Reporter:Issue` is set.
+  Cost shown in a report never enters a rating. [Tests: `Chess.Reporter.Tests` `ReportPosterTests`; `Chess.Api.Tests` `GameReportTests`]
 - The benchmark scripts refuse to run under CI (`CI` or `GITHUB_ACTIONS` set): a benchmark plays real games against a live arena.
 
 ## Working rules
@@ -183,6 +192,11 @@ Fixes merged to `main`, with their pull request numbers in brackets. Keep them i
   served at all. `publish-site.yml` builds the site from `results/` and deploys it; the in-app *Publish* to a branch is an advanced
   option for the owner's own database and does not serve the public URL. `deploy-pages.yml` only checks the one-pager. Do not
   describe the branch as the public site.
+- **One disposable engine is registered once.** `IPositionAnalyzer` was first registered as a factory that returned the very
+  `StockfishAnalyzer` that `IMoveQualityAnalyzer` already was. The container disposes each registration's instance, so stopping the
+  host disposed the engine twice, and the second dispose of its `SemaphoreSlim` threw `ObjectDisposedException`. It showed only with a
+  Stockfish on `PATH`, as a test that failed now and then at teardown. `IPositionAnalyzer` is a view that owns nothing
+  (`SharedEnginePositions`); `AnalysisRegistrationTests` disposes a provider that holds both.
 - **Undecided games are not public.** A game that ended with result `*` (a cancelled tournament's queued games, a game cut off by a
   restart) has no PGN and no result. The site export (`SiteGames.Finished`) and the results archive leave it out; once the API's
   409 for its PGN failed the whole export. Filter on a decided result before asking the API for a game's PGN.
