@@ -89,6 +89,31 @@
             </ol>
         </section>
 
+        @foreach (var side in NotesSides)
+        {
+            var notes = _notes.GetValueOrDefault(side.Color);
+            <section class="bc-panel bc-notes" data-testid="broadcast-notes-@side.Color" aria-label="@(side.Color) notes">
+                <h2>@(side.Color == "white" ? "White" : "Black") notes · @SideLabel(side.Player)</h2>
+                @if (notes is null)
+                {
+                    <p class="bc-muted">No notes yet.</p>
+                }
+                else
+                {
+                    <dl>
+                        @foreach (var (label, value) in new[] { ("Strategy", notes.Strategy), ("Plan", notes.Plan), ("Expect", notes.Expect), ("Watch", notes.Watch) })
+                        {
+                            if (value is not null)
+                            {
+                                <dt>@label</dt>
+                                <dd data-testid="notes-@label.ToLowerInvariant()">@value</dd>
+                            }
+                        }
+                    </dl>
+                }
+            </section>
+        }
+
         <section class="bc-panel bc-next-panel" data-testid="broadcast-upnext" aria-label="Up next">
             <h2>Up next</h2>
             @if (_now is { Next.Count: > 0 } now)
@@ -126,6 +151,13 @@
     [Parameter, SupplyParameterFromQuery(Name = "theme")]
     public string? Theme { get; set; }
 
+    /// <summary>
+    /// The <c>?notes=true</c> option: show the notes panel of a side that plays the strategy style. Off by default, because the
+    /// panels make the stage taller; with it off the page does not read the notes at all.
+    /// </summary>
+    [Parameter, SupplyParameterFromQuery(Name = "notes")]
+    public bool ShowNotes { get; set; }
+
     /// <summary>The <c>?view=</c> option: <c>mobile</c> forces the portrait (phone) layout on any screen; otherwise a narrow portrait viewport gets it.</summary>
     [Parameter, SupplyParameterFromQuery(Name = "view")]
     public string? View { get; set; }
@@ -155,6 +187,10 @@
 
     private IReadOnlyList<ModelDto> _models = [];
     private IReadOnlyList<string> _modelIds = [];
+    private IReadOnlyList<PromptStyleDto> _styles = [];
+
+    // The last legal reply's notes of each side that plays the strategy style, by colour, for the game on the board.
+    private Dictionary<string, StrategyNotes?> _notes = new();
     private LeaderboardDto? _leaderboard;
     private LiveNowNext? _now;
     private string? _linkError;
@@ -288,6 +324,16 @@
         catch (OperationCanceledException)
         {
             // An HttpClient timeout surfaces as a cancellation. The page cannot be left without its loops, so go on.
+        }
+
+        try
+        {
+            _styles = await Api.GetPromptStylesAsync(_lifetime.Token);
+        }
+        catch (Exception ex) when (!_lifetime.IsCancellationRequested)
+        {
+            // The mode is named by its id until the next start.
+            Log.LogDebug(ex, "Reading the prompt styles failed.");
         }
 
         _modelIds = _models.Select(model => model.Id).Order(StringComparer.Ordinal).ToList();
@@ -433,6 +479,7 @@
         {
             var reading = ReadStreamAsync(gameId, ct);
             await LoadAsync(gameId, ct);
+            await RefreshNotesAsync(gameId, ct);
             await reading;
             await RefreshLeaderboardAsync(ct);
         }
@@ -456,6 +503,11 @@
                     // ComponentBase.InvokeAsync has no Func<T> overload, so the result comes back through a local.
                     var result = ApplyResult.Unknown;
                     await InvokeAsync(() => result = ApplyEvent(gameId, message, ct));
+                    if (message.Type == "MovePlayed")
+                    {
+                        // The notes come with the move that was just played, so they follow it on the stage.
+                        await RefreshNotesAsync(gameId, ct);
+                    }
                     if (result == ApplyResult.Gap)
                     {
                         await LoadAsync(gameId, ct);
@@ -650,7 +702,79 @@
 
         var id = PlayerId.Parse(player.ModelId);
         var name = ModelName(id.Model);
-        return id.Effort is null ? name : $"{name} · {id.Effort}";
+
+        // The random player has no effort and no prompt.
+        return player.Kind == "random" || id.Model == "random" ? name : LiveBroadcastView.SideName(name, id.Effort, StyleName(id.Style));
+    }
+
+    private string StyleName(string styleId) => _styles.FirstOrDefault(style => style.Id == styleId)?.DisplayName ?? styleId;
+
+    /// <summary>The sides of the game on the board that play the strategy style, with their colour.</summary>
+    private IEnumerable<(string Color, PlayerSpec Player)> NotesSides
+    {
+        get
+        {
+            if (!ShowNotes || InIntermission || _live is not { } live)
+            {
+                yield break;
+            }
+
+            if (PlayerId.Parse(live.Summary.White.ModelId).Style == "strategy")
+            {
+                yield return ("white", live.Summary.White);
+            }
+
+            if (PlayerId.Parse(live.Summary.Black.ModelId).Style == "strategy")
+            {
+                yield return ("black", live.Summary.Black);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the notes of the strategy players of the game on the board from the newest legal attempt of each side, and shows them.
+    /// A failed read keeps the notes that are on screen: the loop that calls it goes on (a timeout is not a reason to stop).
+    /// </summary>
+    private async Task RefreshNotesAsync(Guid gameId, CancellationToken ct)
+    {
+        try
+        {
+            var sides = new List<(string Color, PlayerSpec Player)>();
+            await InvokeAsync(() =>
+            {
+                if (_live is { } live && live.GameId == gameId)
+                {
+                    sides = NotesSides.ToList();
+                }
+            });
+            if (sides.Count == 0)
+            {
+                await InvokeAsync(() => _notes = new());
+                return;
+            }
+
+            using var bounded = Bounded(ct);
+            var attempts = await Api.GetAttemptsAsync(gameId, null, 1, bounded.Token, legal: true);
+            var read = sides.ToDictionary(
+                side => side.Color,
+                side => attempts.Items
+                    .Where(attempt => attempt.Ply % 2 == (side.Color == "white" ? 1 : 0))
+                    .OrderByDescending(attempt => attempt.Ply)
+                    .Select(attempt => StrategyNotes.Parse(attempt.RawReply))
+                    .FirstOrDefault(notes => notes is not null));
+            await InvokeAsync(() =>
+            {
+                if (!ct.IsCancellationRequested && _live is { } live && live.GameId == gameId)
+                {
+                    _notes = read;
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Log.LogDebug(ex, "Reading the notes of game {GameId} failed.", gameId);
+        }
     }
 
     // The stage names the model and never its provider: the streamer says who supplies it.

@@ -111,9 +111,9 @@ public class LiveResilienceTests
         var cut = Render(ctx, parameters => parameters.Add(page => page.Clock, clock));
 
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=broadcast-intermission]")));
-        Assert.Contains("GPT · high vs Claude · low", cut.Find("[data-testid=broadcast-intermission]").TextContent);
-        Assert.Equal("GPT · high", cut.Find("[data-testid=broadcast-white]").TextContent.Trim());
-        Assert.Equal("Claude · low", cut.Find("[data-testid=broadcast-black]").TextContent.Trim());
+        Assert.Contains("GPT · high · Classic vs Claude · low · Classic", cut.Find("[data-testid=broadcast-intermission]").TextContent);
+        Assert.Equal("GPT · high · Classic", cut.Find("[data-testid=broadcast-white]").TextContent.Trim());
+        Assert.Equal("Claude · low · Classic", cut.Find("[data-testid=broadcast-black]").TextContent.Trim());
         Assert.DoesNotContain("@", cut.Find("[data-testid=broadcast-intermission]").TextContent);
     }
 
@@ -130,7 +130,7 @@ public class LiveResilienceTests
 
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=broadcast-upnext] li")));
         var row = cut.Find("[data-testid=broadcast-upnext] li").TextContent.Trim();
-        Assert.Matches(@"^\d{2}:\d{2}\s+GPT · high vs Claude · low$", row);
+        Assert.Matches(@"^\d{2}:\d{2}\s+GPT · high · Classic vs Claude · low · Classic$", row);
     }
 
     [Fact]

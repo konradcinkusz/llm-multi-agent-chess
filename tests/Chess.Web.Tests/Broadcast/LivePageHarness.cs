@@ -26,9 +26,10 @@ internal static class LivePageHarness
 
     /// <summary>Renders the page polling every 20 ms. <paramref name="more"/> sets any further parameter.</summary>
     public static IRenderedComponent<LiveBroadcastPage> Render(BunitContext ctx,
-        Action<ComponentParameterCollectionBuilder<LiveBroadcastPage>>? more = null)
+        Action<ComponentParameterCollectionBuilder<LiveBroadcastPage>>? more = null, string query = "")
     {
-        ctx.Services.GetRequiredService<NavigationManager>().NavigateTo("http://localhost/broadcast");
+        // The query options are read from the navigation, as they are in the app.
+        ctx.Services.GetRequiredService<NavigationManager>().NavigateTo($"http://localhost/broadcast{query}");
         return ctx.Render<LiveBroadcastPage>(parameters =>
         {
             parameters.Add(page => page.PollInterval, TimeSpan.FromMilliseconds(20));

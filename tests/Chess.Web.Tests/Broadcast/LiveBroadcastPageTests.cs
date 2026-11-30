@@ -31,8 +31,8 @@ public class LiveBroadcastPageTests
 
         var cut = Render(ctx);
 
-        Assert.Equal("GPT", cut.Find("[data-testid=broadcast-white]").TextContent.Trim());
-        Assert.Equal("Claude", cut.Find("[data-testid=broadcast-black]").TextContent.Trim());
+        Assert.Equal("GPT · Classic", cut.Find("[data-testid=broadcast-white]").TextContent.Trim());
+        Assert.Equal("Claude · Classic", cut.Find("[data-testid=broadcast-black]").TextContent.Trim());
         Assert.Equal(32, cut.FindAll("[data-testid=broadcast-board] [data-piece]").Count);
         Assert.Empty(cut.FindAll("[data-testid=broadcast-intermission]"));
         Assert.Empty(cut.FindAll("[data-testid=broadcast-notice]"));
@@ -91,7 +91,7 @@ public class LiveBroadcastPageTests
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=broadcast-intermission]")));
         var card = cut.Find("[data-testid=broadcast-intermission]").TextContent;
         Assert.Contains("Intermission", card);
-        Assert.Contains("Claude vs Gemini", card);
+        Assert.Contains("Claude · Classic vs Gemini · Classic", card);
     }
 
     [Fact]
@@ -150,9 +150,9 @@ public class LiveBroadcastPageTests
 
         cut.WaitForAssertion(() => Assert.Equal(3, cut.FindAll("[data-testid=broadcast-upnext] li").Count));
         var rows = cut.FindAll("[data-testid=broadcast-upnext] li").Select(row => row.TextContent.Trim()).ToArray();
-        Assert.Matches(@"^\d{2}:\d{2}\s+Claude vs Gemini$", rows[0]);
-        Assert.Matches(@"^\d{2}:\d{2}\s+GPT vs Random$", rows[1]);
-        Assert.Matches(@"^\d{2}:\d{2}\s+Gemini vs GPT$", rows[2]);
+        Assert.Matches(@"^\d{2}:\d{2}\s+Claude · Classic vs Gemini · Classic$", rows[0]);
+        Assert.Matches(@"^\d{2}:\d{2}\s+GPT · Classic vs Random$", rows[1]);
+        Assert.Matches(@"^\d{2}:\d{2}\s+Gemini · Classic vs GPT · Classic$", rows[2]);
     }
 
     [Fact]

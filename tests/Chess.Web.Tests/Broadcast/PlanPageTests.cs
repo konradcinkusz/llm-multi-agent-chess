@@ -384,6 +384,26 @@ public class PlanPageTests
         Assert.All(cut.FindAll("table"), table => Assert.NotNull(table.Closest(".table-wrap, .plan-fit")));
     }
 
+    [Fact]
+    public void TheGamesOfABroadcastNameEachPlayerWithItsEffortAndItsMode()
+    {
+        var fake = new FakeBroadcast();
+        fake.SeedSchedule("draft", white: "gpt@high~think", black: "claude");
+        using var ctx = new BunitContext();
+        PlanWire.Api(ctx, fake);
+
+        var cut = Render(ctx);
+
+        // The first broadcast that is not over opens by itself; every player says its mode, the default one too.
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll("[data-testid='preview-slot']").Count));
+        var first = cut.FindAll("[data-testid='preview-slot']")[0];
+        Assert.Equal("GPT · high · Think, then move", first.QuerySelector("[data-testid='preview-white']")!.TextContent);
+        Assert.Equal("Claude · Classic", first.QuerySelector("[data-testid='preview-black']")!.TextContent);
+        var second = cut.FindAll("[data-testid='preview-slot']")[1];
+        Assert.Equal("Claude · Classic", second.QuerySelector("[data-testid='preview-white']")!.TextContent);
+        Assert.Equal("GPT · high · Think, then move", second.QuerySelector("[data-testid='preview-black']")!.TextContent);
+    }
+
     private static int ListCount(FakeBroadcast fake) =>
         fake.Requests.Count(request => request.Method == "GET" && request.Target == "/api/broadcast/schedules");
 
