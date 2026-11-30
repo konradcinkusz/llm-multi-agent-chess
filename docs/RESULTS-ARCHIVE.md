@@ -62,7 +62,7 @@ deploys it to GitHub Pages. Set Settings, Pages, Source to GitHub Actions once. 
 The import status at `GET /api/results/archive/status` is `{"state":"done","added":N,"snapshotBatches":M}` when it has finished:
 `added` games were new, and `snapshotBatches` rating snapshot batches were written for them (one per rated game).
 
-The owner's own publish to a branch (README, Public results site, "Publishing from the app") is an advanced option. It exports
+The owner's own publish to a branch ([PUBLIC-SITE.md](PUBLIC-SITE.md#publishing-from-the-app-advanced)) is an advanced option. It exports
 the owner's database, not the archive, and it does not serve the public URL.
 
 ## Growth

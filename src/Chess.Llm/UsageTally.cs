@@ -6,7 +6,7 @@ namespace Chess.Llm;
 /// </summary>
 internal sealed class UsageTally
 {
-    /// <summary>nano-AI units per AI credit (the SDK's <c>TotalNanoAiu</c> is in nano-AIU; 1 AIU = 1 credit is assumed, README).</summary>
+    /// <summary>nano-AI units per AI credit (the SDK's <c>TotalNanoAiu</c> is in nano-AIU; 1 AIU = 1 credit is assumed, docs/COST.md).</summary>
     internal const double NanoAiuPerAiCredit = 1_000_000_000;
 
     private long? _inputTokens;

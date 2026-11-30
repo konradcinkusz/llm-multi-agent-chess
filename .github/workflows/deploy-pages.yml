@@ -3,7 +3,7 @@ name: deploy-pages
 # Checks that the one-page site (docs/index.html) still assembles. It deploys nothing.
 #
 # Since ADR-013 (amended) the public results site is deployed by publish-site.yml from the results archive
-# (README: "Public results site"). This job only proves the one-page description and its assets still collect into a
+# (docs/PUBLIC-SITE.md). This job only proves the one-page description and its assets still collect into a
 # folder that holds nothing but the page.
 #
 # docs/ holds the standards as markdown as well as the page, and serving those raw would put unrendered .md files
@@ -33,7 +33,7 @@ jobs:
           mkdir -p _site/assets
           cp docs/index.html _site/
           # The logo is optional (generate-github-page §5): with no docs/assets/*.svg the glob matches nothing
-          # and a bare cp fails the job. This repo has no logo.
+          # and a bare cp fails the job. The logo is docs/assets/logo.svg; the page does not use it yet.
           if compgen -G 'docs/assets/*.svg' > /dev/null; then
             cp docs/assets/*.svg _site/assets/
           fi

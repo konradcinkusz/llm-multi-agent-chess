@@ -163,7 +163,7 @@ jq -r '.[] | "  ply \(.ply) request \(.number): \(if .legal then "legal" else "r
 printf '\n'
 printf 'Log:       %s\n' "${api_log}"
 
-# The game's usage as the app computes it: per side, requests, tokens and AI credits. README.md ("Cost: AI credits per move")
+# The game's usage as the app computes it: per side, requests, tokens and AI credits. docs/COST.md
 # says the owner must confirm that 1 AI unit the runtime reports is 1 AI credit; compare the credits above with these.
 usage="$(curl -fsS "${api_url}/api/games/${game_id}/usage")" \
   || die "GET /api/games/${game_id}/usage failed; see ${api_log}"

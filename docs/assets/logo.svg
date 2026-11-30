@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title desc">
+  <title id="title">LLM Chess Arena</title>
+  <desc id="desc">A chess rook built from separate stones on a plinth, with a four-pointed spark in amber set into its tower.</desc>
+  <!--
+    The mark: a rook, the one chess piece that is a building, assembled from
+    separate stones like the arch of architecture-standards, whose palette it
+    shares. The amber spark in the tower is the model that plays: the piece is
+    ordinary chess, and what moves it is the thing being measured.
+
+    Colours are declared twice: the attribute values are the light-theme palette
+    and survive anywhere CSS does not (GitHub's image proxy, a raster export),
+    while the stylesheet lightens them for dark backgrounds.
+  -->
+  <style>
+    .stone  { fill: #4F46E5; }
+    .spark  { fill: #F59E0B; }
+    .plinth { fill: #64748B; }
+    @media (prefers-color-scheme: dark) {
+      .stone  { fill: #818CF8; }
+      .spark  { fill: #FBBF24; }
+      .plinth { fill: #94A3B8; }
+    }
+  </style>
+
+  <!-- Battlements: three merlons on one band -->
+  <path class="stone" fill="#4F46E5" d="M15 7h8v6h5V7h8v6h5V7h8v13H15z"/>
+
+  <!-- Tower, tapering upwards, with the spark cut out of it -->
+  <path class="stone" fill="#4F46E5" fill-rule="evenodd" d="M19.5 21.5h25L47 45H17z M32 23.5Q33.6 31.6 41 33.25Q33.6 34.9 32 43Q30.4 34.9 23 33.25Q30.4 31.6 32 23.5z"/>
+  <path class="spark" fill="#F59E0B" d="M32 25.5Q33.3 32.1 39 33.25Q33.3 34.4 32 41Q30.7 34.4 25 33.25Q30.7 32.1 32 25.5z"/>
+
+  <!-- Foot, landing flush on the plinth -->
+  <path class="stone" fill="#4F46E5" d="M13 46.5h38V52H13z"/>
+
+  <!-- Plinth -->
+  <path class="plinth" fill="#64748B" d="M7 52h50v6H7z"/>
+</svg>

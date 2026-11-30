@@ -9,8 +9,8 @@ the stream key. Design: [ADR-011](architecture/05-DECISIONS.md) and [03 §9](arc
 ## Before the first day
 
 - The app runs on the machine that will stream, with the Copilot login it already uses. Check `http://localhost:5080/api/status`:
-  `"copilot"` must be `"Ready"`. The states and what to do about each are in the README's
-  [troubleshooting section](../README.md#troubleshooting-the-health-states).
+  `"copilot"` must be `"Ready"`. The states and what to do about each are in
+  [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - Docker is running (the app starts Postgres in a container).
 - OBS is installed. The machine does not sleep (see [Keep the machine awake](#keep-the-machine-awake-and-the-app-running-24-h)).
 

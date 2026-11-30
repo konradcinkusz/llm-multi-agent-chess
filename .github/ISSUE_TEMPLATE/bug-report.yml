@@ -1,0 +1,43 @@
+name: Bug report
+description: The arena, the public site or a script does something wrong.
+labels: []
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      options:
+        - A page of the arena UI
+        - The API
+        - The rating or a number on the Results page
+        - Broadcast or viewer requests
+        - The public results site
+        - A script, the build or the tests
+    validations: { required: true }
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Profile
+      options:
+        - fake (no Docker, no Copilot)
+        - default (PostgreSQL and Copilot)
+        - Not applicable
+    validations: { required: true }
+  - type: textarea
+    id: repro
+    attributes:
+      label: What you ran, and what happened
+      description: The exact steps or command and its output. Remove anything that looks like a credential.
+      render: shell
+    validations: { required: true }
+  - type: textarea
+    id: status
+    attributes:
+      label: What /api/status returned
+      description: The output of `curl -s http://127.0.0.1:5080/api/status`, when the app was running.
+      render: json
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations: { required: true }

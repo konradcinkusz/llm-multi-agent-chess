@@ -16,8 +16,9 @@ Thank you for taking the time to contribute. The product, its layout and its rul
 2. Keep the change focused. Touch only the files it needs, and say in the pull request what is outside that scope and why.
 3. Add or update tests for behaviour you change. Tests need no network and no Copilot login: use `FakeLlmGateway`, the InMemory
    database provider and fixtures.
-4. Update the documentation the change affects, in the same pull request. The README must describe only what the code does.
-   Every command in the docs must be one you have run.
+4. Update the documentation the change affects, in the same pull request. The README and the guides in `docs/` must describe
+   only what the code does. Every command in the docs must be one you have run. Keep the README short: reference material
+   goes into a guide in `docs/`, linked from the README's Documentation table.
 5. Open a pull request against `main`. Use the template in [`.github/pull_request_template.md`](.github/pull_request_template.md),
    and title it like the history does: `<ID>: <summary>` for a planned task, or `fix(<area>): <summary>` for a fix.
 
@@ -31,7 +32,7 @@ dotnet test Chess.sln --filter "FullyQualifiedName!~Chess.E2E"
 Both must pass with no warnings. The filter leaves out the six browser journeys in `tests/Chess.E2E`, which need a Chromium: run
 them with `E2E_CHROMIUM_PATH=/path/to/chromium dotnet test tests/Chess.E2E` when your change touches a page (`dotnet test Chess.sln`
 without the filter runs them too). Read each project's `Passed!` or `Failed!` line; skipped tests (Stockfish, PostgreSQL) are
-explained in the [README](README.md#tests-and-ci). CI runs the same build and unit tests (the `build and test` job), plus these jobs:
+explained in [docs/TESTING.md](docs/TESTING.md). CI runs the same build and unit tests (the `build and test` job), plus these jobs:
 
 - **end-to-end journeys**: the six Playwright journeys.
 - **PostgreSQL tests and model drift**: the tests of `tests/Chess.Api.Tests/Postgres` against a real server, and
@@ -107,7 +108,7 @@ Rules for the files: never edit or rename a file that is already in `results/`. 
 deletes its file. Each game id appears once.
 
 After the merge, the `publish-site` workflow builds the public site from the archive and deploys it to GitHub Pages
-(Settings, Pages, Source = GitHub Actions; see [Public results site](README.md#public-results-site)).
+(Settings, Pages, Source = GitHub Actions; see [docs/PUBLIC-SITE.md](docs/PUBLIC-SITE.md)).
 
 ## Secrets
 
@@ -124,3 +125,13 @@ dotnet run --project src/Chess.AppHost                         # PostgreSQL in D
 
 The fake profile is enough for most UI and API work. Live Copilot runs cost AI credits, so the owner runs them, not CI:
 see [docs/EVALS.md](docs/EVALS.md).
+
+## Reporting a bug
+
+Open an issue with the [bug report form](https://github.com/konradcinkusz/llm-multi-agent-chess/issues/new/choose). Say what you ran, what happened
+and what `/api/status` returned; remove anything that looks like a credential.
+
+## License
+
+The project is released under the [MIT License](LICENSE). By contributing, you agree that your contribution is released under
+the same license.

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Add your games to the public ranking
+    url: https://github.com/konradcinkusz/llm-multi-agent-chess/blob/main/CONTRIBUTING.md#contribute-your-results
+    about: Results are added by pull request, not by an issue.
+  - name: The health states and the messages the app shows
+    url: https://github.com/konradcinkusz/llm-multi-agent-chess/blob/main/docs/TROUBLESHOOTING.md
+    about: Check here first when the app says Degraded, 403 or "not answering".
