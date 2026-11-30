@@ -11,7 +11,7 @@ namespace Chess.Analysis;
 /// and carry on without Stockfish (see <see cref="UciTimeouts"/>).
 /// </para>
 /// </summary>
-public sealed class StockfishAnalyzer : IMoveQualityAnalyzer, IAsyncDisposable
+public sealed class StockfishAnalyzer : IMoveQualityAnalyzer, IPositionAnalyzer, IAsyncDisposable
 {
     private const int TerminalMateScore = -CentipawnMath.MateScore;
 
@@ -90,6 +90,40 @@ public sealed class StockfishAnalyzer : IMoveQualityAnalyzer, IAsyncDisposable
         board.LoadFen(fen);
         var search = await SearchAsync(board, fen, [], ct);
         return board.SideToMove == Side.White ? search.Score : -search.Score;
+    }
+
+    public async Task<PositionAnalysis?> AnalyzePositionAsync(string fen, int plies, CancellationToken ct)
+    {
+        var board = new ChessBoard();
+        board.LoadFen(fen);
+        var search = await SearchAsync(board, fen, [], ct);
+        var score = board.SideToMove == Side.White ? search.Score : -search.Score;
+
+        // The engine's line is in UCI; it is played out on the board to name each move in SAN. A move the rules do not accept
+        // ends the line there rather than failing the analysis: the score is still good.
+        var line = new List<string>();
+        foreach (var uci in search.Line.Take(Math.Max(0, plies)))
+        {
+            string? san = null;
+            foreach (var legal in board.GetLegalMoves())
+            {
+                if (MoveNotation.ToUci(legal) == uci)
+                {
+                    san = legal.San;
+                    break;
+                }
+            }
+
+            if (san is null)
+            {
+                break;
+            }
+
+            line.Add(san);
+            board.ApplyMoveSan(san);
+        }
+
+        return new PositionAnalysis(score, line);
     }
 
     public ValueTask DisposeAsync() => _engine.DisposeAsync();
