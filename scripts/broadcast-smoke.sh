@@ -3,7 +3,7 @@
 # 50 ms moves and 1 s game gaps, starts it, and prints /api/broadcast/now until the schedule is finished. Then it prints the
 # standings. Exits non-zero when the schedule is not finished within the time limit.
 #
-# Needs the .NET 10 SDK, curl and jq. No Docker and no Copilot login: the fake profile runs on the InMemory store.
+# Needs the .NET 11 SDK, curl and jq. No Docker and no Copilot login: the fake profile runs on the InMemory store.
 
 set -euo pipefail
 

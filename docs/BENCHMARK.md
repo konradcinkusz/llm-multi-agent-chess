@@ -18,7 +18,7 @@ The design is in [03 §12](architecture/03-TARGET-ARCHITECTURE.md) and [ADR-014]
 
 ## 1. Quick start
 
-You need the .NET 10 SDK, `curl` and `jq` (for the bash script), or PowerShell 7.4 or later (for the `.ps1` script). The
+You need the .NET 11 SDK, `curl` and `jq` (for the bash script), or PowerShell 7.4 or later (for the `.ps1` script). The
 fake profile needs no Docker and no Copilot login, so try the whole flow with it first. Start the app in one terminal and
 leave it running:
 
