@@ -89,7 +89,7 @@ CI=true scripts/benchmark.sh --candidate fake-a@high
 ## 3. Cost and how to cut it
 
 Every LLM move is a request. With the Copilot models a move costs AI credits, priced per token for each model
-(see [the README's cost section](../README.md#cost-ai-credits-per-move)). A benchmark costs the same as the
+(see [COST.md](COST.md)). A benchmark costs the same as the
 games it plays:
 
 **games = opponents × games per opponent.** The default of 30 games against 12 opponents is 360 games, which is roughly
@@ -280,13 +280,13 @@ The API refuses a request from another website, so a page in your browser cannot
 - The price data for a Copilot model comes from the Copilot runtime. A model without a price is left out of the estimate, and
   the script says how many.
 - A benchmark's games count against `Arena:MaxConcurrentGames`, as a tournament's do. A broadcast plays outside that cap (see the
-  [README](../README.md#cost-ai-credits-per-move)), so a benchmark started during a broadcast adds requests on top
+  [COST.md](COST.md)), so a benchmark started during a broadcast adds requests on top
   of the broadcast's.
 
 ## 8. Prompt styles: candidates and opponents
 
 A player id may carry a prompt style after its effort: `model[@effort][~style]`. The four styles, what each one sends and
-what each one costs are in the [README](../README.md#prompt-styles). A styled player is its own player in the ranking, rated
+what each one costs are in the [PROMPT-STYLES.md](PROMPT-STYLES.md). A styled player is its own player in the ranking, rated
 on the same scale as every other one ([RATING.md §1](RATING.md#1-what-counts-as-a-game)).
 
 Both options take full ids:

@@ -71,7 +71,8 @@ tests/
   Chess.E2E/              six Playwright journeys on the fake profile: live game, replay, results, tournament, benchmark, a viewer
                           request on the stage (CI job `e2e`)
 results/                  the results archive: one JSON file per rated game (docs/RESULTS-ARCHIVE.md); CI builds the public site from it
-docs/  RATING.md, RESULTS-ARCHIVE.md, BROADCAST.md, REQUESTS.md, BENCHMARK.md, EVALS.md (linked from the README); architecture/ (owned by the supervisor)
+docs/  RATING.md, PAGES.md, PROMPT-STYLES.md, COST.md, PUBLIC-SITE.md, CONFIGURATION.md, TROUBLESHOOTING.md, TESTING.md, RESULTS-ARCHIVE.md,
+       BROADCAST.md, REQUESTS.md, BENCHMARK.md, EVALS.md (all in the README's Documentation table); assets/logo.svg; architecture/ (owned by the supervisor)
 scripts/                  dev-setup.sh, setup-hooks.sh, smoke-copilot.sh (owner's live run), broadcast-smoke.sh (fake profile),
                           youtube-smoke.sh (owner's, during a live stream), benchmark.sh and benchmark.ps1 (a benchmark against a
                           running arena; refuse under CI)
@@ -127,7 +128,8 @@ These hold on `main`. The CI jobs named in brackets enforce the ones they name.
 - Tests need no network: use `FakeLlmGateway`, the InMemory provider and fixtures.
 - No secrets, tokens or personal paths in any file. Copilot and Postgres secrets are AppHost secret parameters.
 - Every command in the docs must be one that was run. When a doc says what a command prints or returns, check it against the code or a run.
-- When a change touches behaviour the README describes, update the README in the same pull request (REPO-BASELINE §8: no claim the code does not back).
+- When a change touches behaviour the README or a guide in `docs/` describes, update it in the same pull request (REPO-BASELINE §8: no claim the code does not back).
+- The README stays short: what the product is, the quickstart and the Documentation table. Reference material goes into a guide in `docs/`. Its badges follow the estate's README-BADGES standard.
 
 ## Lessons learned
 

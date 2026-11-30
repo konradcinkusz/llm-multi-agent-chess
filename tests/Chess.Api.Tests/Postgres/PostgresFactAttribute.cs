@@ -14,7 +14,7 @@ public sealed class PostgresFactAttribute : FactAttribute
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)))
         {
-            Skip = $"Set {Variable} to a PostgreSQL connection string to run this test (see README, Tests and CI).";
+            Skip = $"Set {Variable} to a PostgreSQL connection string to run this test (see docs/TESTING.md).";
         }
     }
 }
@@ -26,7 +26,7 @@ public sealed class PostgresTheoryAttribute : TheoryAttribute
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PostgresFactAttribute.Variable)))
         {
-            Skip = $"Set {PostgresFactAttribute.Variable} to a PostgreSQL connection string to run this test (see README, Tests and CI).";
+            Skip = $"Set {PostgresFactAttribute.Variable} to a PostgreSQL connection string to run this test (see docs/TESTING.md).";
         }
     }
 }

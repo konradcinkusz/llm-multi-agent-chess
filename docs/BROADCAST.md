@@ -9,8 +9,8 @@ the stream key. Design: [ADR-011](architecture/05-DECISIONS.md) and [03 §9](arc
 ## Before the first day
 
 - The app runs on the machine that will stream, with the Copilot login it already uses. Check `http://localhost:5080/api/status`:
-  `"copilot"` must be `"Ready"`. The states and what to do about each are in the README's
-  [troubleshooting section](../README.md#troubleshooting-the-health-states).
+  `"copilot"` must be `"Ready"`. The states and what to do about each are in
+  [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - Docker is running (the app starts Postgres in a container).
 - OBS is installed. The machine does not sleep (see [Keep the machine awake](#keep-the-machine-awake-and-the-app-running-24-h)).
 
@@ -290,8 +290,57 @@ freeze the stage. While the broadcast cannot be read the header shows "Reconnect
 **Admin.** `/admin/requests` lists what plays, what is queued and what finished recently, with cancel for a queued request. It is
 not in the navigation: open it by its address, `http://localhost:5070/admin/requests`. It has a simulate form in Mock mode only.
 
-**Game reports.** After each game of the broadcast a report can be posted as a comment on the issue that lists the broadcast: the
-figures of the game (Stockfish's centipawn loss per side, the costliest moves, time per move, cost) and a short commentary from a
-model. It is a separate process, `Chess.Reporter`, started by the AppHost when `Reporter:Issue` is set; it never touches the
-stage or the schedule. See [Game reports on GitHub](../README.md#game-reports-on-github) for the setup, the dry run and what it
-posts. The comment is public and posted as the account `gh` is logged in to.
+## Game reports on GitHub
+
+After each broadcast game the arena can comment on a GitHub issue (the one that lists the broadcast, for example "Broadcast
+schedule: 30 November – 6 December 2026") with a report of the game: the result, per side the average centipawn loss, the
+best moves, inaccuracies, mistakes and blunders (Stockfish's, so it needs Stockfish), the time per move, the cost, the
+costliest moves with what Stockfish saw in them (the evaluation before and after the move, the line it would have played and the line
+that punishes the move played), and a short commentary that a model writes from those figures, those lines and the PGN. The commentary is the model's
+text and says so; it is not an engine verdict, and the model is told to state nothing that the figures and the moves do not show.
+A game that ends with no decided result (`*`) or as `interrupted` is not reported, like a game left out of the public site.
+
+It is its own process, `Chess.Reporter`, so the Aspire dashboard shows it as a resource of its own (`reporter`) with its own log,
+beside `api` and `web`. It looks at the broadcast every 30 seconds, asks the API for the report of each finished game
+(`POST /api/games/{id}/report`) and posts it with the GitHub CLI, as the account `gh` is logged in to. It runs only when
+`Reporter:Issue` is set, and never on the `fake` profile.
+
+```bash
+gh auth status
+dotnet user-secrets set "Reporter:Issue" "144" --project src/Chess.AppHost
+dotnet run --project src/Chess.AppHost
+```
+
+- **A comment is public and posted as you.** To see what would be posted first, set `Reporter:DryRun` to `true`: the report is
+  written to the reporter's log and nothing is posted.
+- **Each game is commented once.** Every comment starts with a hidden line, `<!-- arena-report:<game id> -->`; the reporter reads
+  the issue's comments to see which games it already has, so a restart or a second machine does not post a game twice. Delete a
+  comment to have its game reported again.
+- **It reports the games that finish after it started.** To report games already played, set `Reporter:Since` to a time before
+  them (`2026-11-30T00:00:00Z`); the games that the issue already has are skipped.
+- **It waits for Stockfish.** The report is built once Stockfish has scored every move of the game, or after
+  `Arena:Reports:AnalysisWait` (10 minutes), with the moves that were scored, and says how many. Without Stockfish the report has
+  no centipawn figures and says so.
+- **The lines are asked for when the report is built.** For each of the costliest moves Stockfish is asked about two positions, the
+  one before the move and the one after it, at the depth of `Analysis:Depth`, and the engine's line is cut to
+  `Arena:Reports:LinePlies` plies. If Stockfish fails on one of them (a hung search is cut after
+  `Analysis:SearchTimeoutSeconds`), the report goes out without the lines and keeps its figures. A score of 10 pawns or more, or a
+  mate, reads "decisive": Stockfish's mate scores are stored as ±1000 centipawns ([RATING.md](RATING.md) §4), so the two cannot be told apart.
+- **The commentary can fail without failing the report.** If the model does not answer in time, or the gateway is not ready, the
+  report goes out with the figures and a line that says why. It costs one request of the commentary model per game, which is not
+  part of the game's cost and never enters a rating.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `Reporter:Issue` | none | The issue number. Without it nothing runs. Set in the AppHost's user secrets. |
+| `Reporter:Repository` | the repository `gh` finds from the working folder | `owner/name`, when the issue is in another repository. |
+| `Reporter:Since` | the moment the reporter started | Only games that finished at or after it are reported. |
+| `Reporter:DryRun` | `false` | Log the reports and post nothing. |
+| `Reporter:PollSeconds` | `30` | Seconds between two looks at the broadcast. |
+| `Arena:Reports:Model` | `claude-sonnet-4-6` | The model that writes the commentary; empty turns the commentary off. |
+| `Arena:Reports:ReasoningEffort` | none | The model's reasoning effort for the commentary. |
+| `Arena:Reports:Language` | `English` | The language of the commentary. |
+| `Arena:Reports:CommentaryTimeout` | `00:02:00` | How long the commentary may take. |
+| `Arena:Reports:AnalysisWait` | `00:10:00` | How long after a game ends the report waits for Stockfish. |
+| `Arena:Reports:WorstMoves` | `5` | How many of the costliest moves the report lists. |
+| `Arena:Reports:LinePlies` | `6` | Plies of the engine's line shown for each of them, before and after the move; `0` leaves the lines out. |
