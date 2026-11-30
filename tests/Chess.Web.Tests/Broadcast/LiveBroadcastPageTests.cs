@@ -79,6 +79,27 @@ public class LiveBroadcastPageTests
     }
 
     [Fact]
+    public void TheNewestMoveIsTheLastRowAndOnlyThatRowIsInTheGoldFrame()
+    {
+        var server = new LiveBroadcastServer
+        {
+            Now = LiveFixtures.Now("running", Current, "[]", "null"),
+            GameDetail = LiveFixtures.Detail("running", "*", null,
+                ("white", "e4", AfterE4), ("black", "e5", AfterE5), ("white", "Nf3", AfterE5)),
+        };
+        using var ctx = new BunitContext();
+        Wire(ctx, server);
+
+        var cut = Render(ctx);
+
+        cut.WaitForAssertion(() => Assert.Equal(new[] { "1", "2" }, cut.FindAll(".bc-moves li").Select(row => row.GetAttribute("data-move")).ToArray()));
+        var framed = Assert.Single(cut.FindAll(".bc-moves li.bc-last"));
+        Assert.Equal("2", framed.GetAttribute("data-move"));
+        Assert.Equal("true", framed.GetAttribute("aria-current"));
+        Assert.Null(cut.Find("[data-move='1']").GetAttribute("aria-current"));
+    }
+
+    [Fact]
     public void ShowsTheIntermissionCardWithTheNextGameWhenNothingIsOn()
     {
         var next = $"[{LiveFixtures.Slot(17, "claude", "gemini", "pending", start: "2026-10-24T19:00:00Z")}]";
