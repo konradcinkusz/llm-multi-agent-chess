@@ -79,14 +79,15 @@ public static class LiveBroadcastView
         plannedStart.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The last <see cref="MoveTailRows"/> full moves, newest first, White and Black side by side. Black is null while it is still to move.
+    /// The last <see cref="MoveTailRows"/> full moves, oldest first so that the newest is the last row, White and Black side by side.
+    /// Black is null while it is still to move.
     /// Sides come from the ply (ply 1 is White's first move), because the server writes colours in lower case.
     /// </summary>
     public static IReadOnlyList<MoveRow> MoveTail(IReadOnlyList<MoveDto> moves) =>
         moves
             .GroupBy(move => (move.Ply + 1) / 2)
-            .OrderByDescending(group => group.Key)
-            .Take(MoveTailRows)
+            .OrderBy(group => group.Key)
+            .TakeLast(MoveTailRows)
             .Select(group => new MoveRow(
                 group.Key,
                 group.FirstOrDefault(move => move.Ply % 2 == 1)?.San,

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Chess.Reporter</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Hosting, HttpClient and options come with the shared framework: no package, no project reference. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>

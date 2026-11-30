@@ -1,7 +1,18 @@
 namespace Chess.Analysis;
 
-/// <summary>Result of one fixed-depth search: score from the side to move (mate = ±1000), best move in UCI or null.</summary>
-internal sealed record UciSearch(int Score, string? BestMove);
+/// <summary>
+/// Result of one fixed-depth search: score from the side to move (mate = ±1000), best move in UCI or null.
+/// <see cref="Line"/> is the engine's principal variation in UCI from its last scored line (empty when it printed none). It is
+/// extra information about the same search, so two searches are equal when their score and best move are.
+/// </summary>
+internal sealed record UciSearch(int Score, string? BestMove)
+{
+    public IReadOnlyList<string> Line { get; init; } = [];
+
+    public bool Equals(UciSearch? other) => other is not null && Score == other.Score && BestMove == other.BestMove;
+
+    public override int GetHashCode() => HashCode.Combine(Score, BestMove);
+}
 
 /// <summary>Reads the lines a UCI engine prints for one <c>go</c> command.</summary>
 internal static class UciTranscript
@@ -11,6 +22,7 @@ internal static class UciTranscript
     public static UciSearch Parse(IEnumerable<string> lines)
     {
         int? score = null;
+        IReadOnlyList<string> pv = [];
         string? bestMove = null;
         var sawBestMove = false;
 
@@ -23,6 +35,7 @@ internal static class UciTranscript
                 if (TryParseScore(line, out var found))
                 {
                     score = found;
+                    pv = ParseLine(line);
                 }
             }
             else if (line.StartsWith(BestMovePrefix, StringComparison.Ordinal))
@@ -39,8 +52,16 @@ internal static class UciTranscript
         }
 
         return score is { } value
-            ? new UciSearch(value, bestMove)
+            ? new UciSearch(value, bestMove) { Line = pv }
             : throw new FormatException("UCI transcript has no score line.");
+    }
+
+    /// <summary>The moves after the <c>pv</c> token of an info line; none when the line has no <c>pv</c>.</summary>
+    private static IReadOnlyList<string> ParseLine(string info)
+    {
+        var tokens = info.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var at = Array.IndexOf(tokens, "pv");
+        return at < 0 ? [] : tokens[(at + 1)..];
     }
 
     private static bool TryParseScore(string info, out int score)

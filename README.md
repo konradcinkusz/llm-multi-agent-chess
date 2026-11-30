@@ -63,7 +63,8 @@ that `copilot` on the status line under the header says `Ready`
 - **Tournaments and benchmarks** of one model, reasoning effort or [prompt style](docs/PROMPT-STYLES.md) against the
   rest, with the [cost](docs/COST.md) estimated before you start.
 - **Optional move quality** from Stockfish. Without it the arena runs on legality alone.
-- **A 24 h broadcast mode** for OBS and YouTube, with [viewer-paid games](docs/REQUESTS.md) on your own API keys.
+- **A 24 h broadcast mode** for OBS and YouTube, with [viewer-paid games](docs/REQUESTS.md) on your own API keys, and an
+  optional [report of each game](docs/BROADCAST.md#game-reports-on-github) as a comment on a GitHub issue.
 - **A static public site** with no script on any page ([PUBLIC-SITE.md](docs/PUBLIC-SITE.md)).
 
 ## How it works
@@ -104,7 +105,7 @@ the invariants are in [CLAUDE.md](CLAUDE.md); the decisions behind them are in [
 | Prompt styles: the prompt as part of the player | [docs/PROMPT-STYLES.md](docs/PROMPT-STYLES.md) |
 | Benchmarking a model, your own endpoint included | [docs/BENCHMARK.md](docs/BENCHMARK.md) |
 | Cost in AI credits, and the estimates | [docs/COST.md](docs/COST.md) |
-| The 24 h broadcast runbook | [docs/BROADCAST.md](docs/BROADCAST.md) |
+| The 24 h broadcast runbook, and the game reports on GitHub | [docs/BROADCAST.md](docs/BROADCAST.md) |
 | Viewer-paid games | [docs/REQUESTS.md](docs/REQUESTS.md) |
 | The public results site | [docs/PUBLIC-SITE.md](docs/PUBLIC-SITE.md) |
 | The results archive | [docs/RESULTS-ARCHIVE.md](docs/RESULTS-ARCHIVE.md) |

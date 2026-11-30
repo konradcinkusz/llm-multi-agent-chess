@@ -20,7 +20,23 @@ public static class AnalysisServiceCollectionExtensions
         builder.Services.AddSingleton<IMoveQualityAnalyzer>(_ => binary is null
             ? new NoOpMoveQualityAnalyzer()
             : new StockfishAnalyzer(binary, depth, timeouts));
+        // The same engine answers single-position questions. It is reached through a view that owns nothing: registering the
+        // engine itself a second time would have the container dispose it twice, and the second dispose throws.
+        builder.Services.AddSingleton<IPositionAnalyzer, SharedEnginePositions>();
         builder.Services.AddHealthChecks().AddCheck<MoveQualityHealthCheck>("stockfish");
         return builder;
+    }
+
+    /// <summary>
+    /// Single-position analysis through whatever <see cref="IMoveQualityAnalyzer"/> is registered, when it can do it. It is not
+    /// disposable, so the container leaves the engine to the registration that created it. An analyzer that cannot look at one
+    /// position (a test double, say) gives no analysis.
+    /// </summary>
+    private sealed class SharedEnginePositions(IMoveQualityAnalyzer engine) : IPositionAnalyzer
+    {
+        public bool IsAvailable => engine is IPositionAnalyzer positions && positions.IsAvailable;
+
+        public Task<PositionAnalysis?> AnalyzePositionAsync(string fen, int plies, CancellationToken ct) =>
+            engine is IPositionAnalyzer positions ? positions.AnalyzePositionAsync(fen, plies, ct) : Task.FromResult<PositionAnalysis?>(null);
     }
 }

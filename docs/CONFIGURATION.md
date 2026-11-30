@@ -40,6 +40,7 @@ The API reads its settings from `src/Chess.Api/appsettings.json` and from the us
 | `Arena:Cost:UsdPerAiCredit` | `0.01` | The dollar figure shown beside AI credits. |
 | `Analysis:StockfishPath` | empty | Empty means look for Stockfish on `PATH`. |
 | `Analysis:Depth` | `12` | Stockfish search depth. |
+| `Arena:Reports:*`, `Reporter:*` | see the table | The game reports ([Game reports on GitHub](BROADCAST.md#game-reports-on-github)). |
 | `Arena:Anthropic:KeyFolder` | `llm-chess-arena` in the user's local application data | Where the key saved on the Providers page is kept (`anthropic.key`, encrypted with Data Protection, next to its `keys` folder). Outside the repository. |
 | `Arena:Anthropic:BaseUrl` | `https://api.anthropic.com` | The Anthropic API the key is checked against. |
 | `Arena:Anthropic:Prices:<model id>:UsdPerMillionInput` and `:UsdPerMillionOutput` | built-in table | The price of a model the built-in table lacks or has wrong. Both values are needed. |
@@ -53,7 +54,7 @@ The API listens on <http://127.0.0.1:5080> and every route is under `/api`. The 
 
 | Area | Routes |
 |---|---|
-| Games | `POST /api/games`, `GET /api/games`, `GET /api/games/{id}`, `GET /api/games/{id}/events` (SSE), `GET /api/games/{id}/pgn`, `GET /api/games/{id}/usage`, `DELETE /api/games/{id}` |
+| Games | `POST /api/games`, `GET /api/games`, `GET /api/games/{id}`, `GET /api/games/{id}/events` (SSE), `GET /api/games/{id}/pgn`, `GET /api/games/{id}/usage`, `POST /api/games/{id}/report` (the report of a decided game as Markdown; 409 while the result is undecided or Stockfish has not scored every move), `DELETE /api/games/{id}` |
 | Tournaments | `POST` and `GET /api/tournaments`, `GET` and `DELETE /api/tournaments/{id}` |
 | Benchmarks | `POST` and `GET /api/benchmarks`, `GET /api/benchmarks/{id}`, `GET /api/benchmarks/{id}/report`, `POST /api/benchmarks/{id}/cancel` |
 | Ratings | `GET /api/ratings`, `/api/ratings/history`, `/api/ratings/matrix`, `/api/ratings/pairwise`, `/api/results/breakdown` |

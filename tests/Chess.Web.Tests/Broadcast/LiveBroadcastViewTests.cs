@@ -7,7 +7,7 @@ namespace Chess.Web.Tests.Broadcast;
 public class LiveBroadcastViewTests
 {
     [Fact]
-    public void TheMoveTailKeepsTheLastSixMovesNewestFirstAndLeavesBlackEmptyWhileBlackIsToMove()
+    public void TheMoveTailKeepsTheLastSixMovesOldestFirstSoTheNewestIsLastAndLeavesBlackEmptyWhileBlackIsToMove()
     {
         var moves = Enumerable.Range(1, 15)
             // The server writes colours in lower case; the tail must not depend on them.
@@ -17,9 +17,9 @@ public class LiveBroadcastViewTests
         var tail = LiveBroadcastView.MoveTail(moves);
 
         Assert.Equal(6, tail.Count);
-        Assert.Equal(new MoveRow(8, "M15", null), tail[0]);
-        Assert.Equal(new MoveRow(7, "M13", "M14"), tail[1]);
-        Assert.Equal(3, tail[^1].Number);
+        Assert.Equal(3, tail[0].Number);
+        Assert.Equal(new MoveRow(7, "M13", "M14"), tail[^2]);
+        Assert.Equal(new MoveRow(8, "M15", null), tail[^1]);
     }
 
     [Fact]

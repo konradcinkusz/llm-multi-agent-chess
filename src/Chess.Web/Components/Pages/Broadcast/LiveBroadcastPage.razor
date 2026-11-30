@@ -77,10 +77,13 @@
 
         <section class="bc-panel bc-moves-panel" data-testid="broadcast-moves" aria-label="Moves">
             <h2>Moves</h2>
+            @{ var rows = MoveTail; }
             <ol class="bc-moves">
-                @foreach (var row in MoveTail)
+                @foreach (var row in rows)
                 {
-                    <li data-move="@row.Number">
+                    // The newest move is the last row, in a gold frame.
+                    var last = row.Number == rows[^1].Number;
+                    <li data-move="@row.Number" class="@(last ? "bc-last" : null)" aria-current="@(last ? "true" : null)">
                         <span class="bc-num-move">@(row.Number).</span>
                         <span class="bc-san">@row.White</span>
                         <span class="bc-san">@row.Black</span>
