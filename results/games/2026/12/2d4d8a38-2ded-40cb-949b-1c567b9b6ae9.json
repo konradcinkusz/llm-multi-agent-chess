@@ -1,0 +1,458 @@
+{
+  "version": 1,
+  "id": "2d4d8a38-2ded-40cb-949b-1c567b9b6ae9",
+  "white": {
+    "kind": "llm",
+    "model": "claude-opus-4-7@medium~strategy"
+  },
+  "black": {
+    "kind": "llm",
+    "model": "claude-opus-4-6@medium~strategy"
+  },
+  "result": "1-0",
+  "termination": "checkmate",
+  "playedAt": "2026-12-01T20:58:57.929477+00:00",
+  "moves": [
+    {
+      "san": "e4",
+      "attempts": 1,
+      "latencyMs": 3079,
+      "inputTokens": 900,
+      "outputTokens": 83,
+      "centipawnLoss": 0,
+      "bestSan": "e4"
+    },
+    {
+      "san": "c5",
+      "attempts": 1,
+      "latencyMs": 5503,
+      "inputTokens": 749,
+      "outputTokens": 138,
+      "centipawnLoss": 0,
+      "bestSan": "c5"
+    },
+    {
+      "san": "Nf3",
+      "attempts": 1,
+      "latencyMs": 4501,
+      "inputTokens": 1061,
+      "outputTokens": 142,
+      "centipawnLoss": 0,
+      "bestSan": "Nf3"
+    },
+    {
+      "san": "d6",
+      "attempts": 1,
+      "latencyMs": 6315,
+      "inputTokens": 881,
+      "outputTokens": 163,
+      "centipawnLoss": 18,
+      "bestSan": "e6"
+    },
+    {
+      "san": "d4",
+      "attempts": 1,
+      "latencyMs": 3656,
+      "inputTokens": 1137,
+      "outputTokens": 124,
+      "centipawnLoss": 0,
+      "bestSan": "d4"
+    },
+    {
+      "san": "cxd4",
+      "attempts": 1,
+      "latencyMs": 6764,
+      "inputTokens": 1002,
+      "outputTokens": 222,
+      "centipawnLoss": 0,
+      "bestSan": "cxd4"
+    },
+    {
+      "san": "Nxd4",
+      "attempts": 1,
+      "latencyMs": 3389,
+      "inputTokens": 1228,
+      "outputTokens": 124,
+      "centipawnLoss": 1,
+      "bestSan": "Nxd4"
+    },
+    {
+      "san": "Nf6",
+      "attempts": 1,
+      "latencyMs": 4743,
+      "inputTokens": 1041,
+      "outputTokens": 151,
+      "centipawnLoss": 3,
+      "bestSan": "Nf6"
+    },
+    {
+      "san": "Nc3",
+      "attempts": 1,
+      "latencyMs": 2816,
+      "inputTokens": 1276,
+      "outputTokens": 107,
+      "centipawnLoss": 0,
+      "bestSan": "Nc3"
+    },
+    {
+      "san": "a6",
+      "attempts": 1,
+      "latencyMs": 7360,
+      "inputTokens": 1107,
+      "outputTokens": 257,
+      "centipawnLoss": 0,
+      "bestSan": "a6"
+    },
+    {
+      "san": "Be3",
+      "attempts": 1,
+      "latencyMs": 4265,
+      "inputTokens": 1322,
+      "outputTokens": 142,
+      "centipawnLoss": 0,
+      "bestSan": "Be3"
+    },
+    {
+      "san": "e5",
+      "attempts": 1,
+      "latencyMs": 12149,
+      "inputTokens": 1225,
+      "outputTokens": 419,
+      "centipawnLoss": 0,
+      "bestSan": "e5"
+    },
+    {
+      "san": "Nb3",
+      "attempts": 1,
+      "latencyMs": 4197,
+      "inputTokens": 1364,
+      "outputTokens": 192,
+      "centipawnLoss": 0,
+      "bestSan": "Nb3"
+    },
+    {
+      "san": "Be7",
+      "attempts": 1,
+      "latencyMs": 10371,
+      "inputTokens": 1193,
+      "outputTokens": 354,
+      "centipawnLoss": 0,
+      "bestSan": "Ng4"
+    },
+    {
+      "san": "f3",
+      "attempts": 1,
+      "latencyMs": 3979,
+      "inputTokens": 1375,
+      "outputTokens": 105,
+      "centipawnLoss": 0,
+      "bestSan": "f3"
+    },
+    {
+      "san": "O-O",
+      "attempts": 1,
+      "latencyMs": 8850,
+      "inputTokens": 1236,
+      "outputTokens": 319,
+      "centipawnLoss": 0,
+      "bestSan": "Be6"
+    },
+    {
+      "san": "Qd2",
+      "attempts": 1,
+      "latencyMs": 3634,
+      "inputTokens": 1367,
+      "outputTokens": 118,
+      "centipawnLoss": 0,
+      "bestSan": "Qd2"
+    },
+    {
+      "san": "Be6",
+      "attempts": 1,
+      "latencyMs": 10275,
+      "inputTokens": 1261,
+      "outputTokens": 327,
+      "centipawnLoss": 0,
+      "bestSan": "Be6"
+    },
+    {
+      "san": "O-O-O",
+      "attempts": 1,
+      "latencyMs": 3629,
+      "inputTokens": 1375,
+      "outputTokens": 123,
+      "centipawnLoss": 0,
+      "bestSan": "O-O-O"
+    },
+    {
+      "san": "Nbd7",
+      "attempts": 1,
+      "latencyMs": 10943,
+      "inputTokens": 1276,
+      "outputTokens": 395,
+      "centipawnLoss": 0,
+      "bestSan": "Nbd7"
+    },
+    {
+      "san": "g4",
+      "attempts": 1,
+      "latencyMs": 3912,
+      "inputTokens": 1351,
+      "outputTokens": 137,
+      "centipawnLoss": 0,
+      "bestSan": "g4"
+    },
+    {
+      "san": "b5",
+      "attempts": 1,
+      "latencyMs": 15103,
+      "inputTokens": 1263,
+      "outputTokens": 542,
+      "centipawnLoss": 4,
+      "bestSan": "b5"
+    },
+    {
+      "san": "h4",
+      "attempts": 1,
+      "latencyMs": 11076,
+      "inputTokens": 1371,
+      "outputTokens": 537,
+      "centipawnLoss": 41,
+      "bestSan": "g5"
+    },
+    {
+      "san": "b4",
+      "attempts": 1,
+      "latencyMs": 23462,
+      "inputTokens": 1286,
+      "outputTokens": 871,
+      "centipawnLoss": 21,
+      "bestSan": "Nb6"
+    },
+    {
+      "san": "Nd5",
+      "attempts": 1,
+      "latencyMs": 11572,
+      "inputTokens": 1402,
+      "outputTokens": 558,
+      "centipawnLoss": 0,
+      "bestSan": "Nd5"
+    },
+    {
+      "san": "Nxd5",
+      "attempts": 1,
+      "latencyMs": 23670,
+      "inputTokens": 1289,
+      "outputTokens": 947,
+      "centipawnLoss": 462,
+      "bestSan": "Bxd5"
+    },
+    {
+      "san": "exd5",
+      "attempts": 1,
+      "latencyMs": 9716,
+      "inputTokens": 1417,
+      "outputTokens": 464,
+      "centipawnLoss": 0,
+      "bestSan": "exd5"
+    },
+    {
+      "san": "Bxd5",
+      "attempts": 1,
+      "latencyMs": 56422,
+      "inputTokens": 1290,
+      "outputTokens": 2585,
+      "centipawnLoss": 8,
+      "bestSan": "a5"
+    },
+    {
+      "san": "Qxd5",
+      "attempts": 1,
+      "latencyMs": 16925,
+      "inputTokens": 1432,
+      "outputTokens": 975,
+      "centipawnLoss": 0,
+      "bestSan": "Qxd5"
+    },
+    {
+      "san": "Nf6",
+      "attempts": 1,
+      "latencyMs": 41759,
+      "inputTokens": 1291,
+      "outputTokens": 1648,
+      "centipawnLoss": 0,
+      "bestSan": "Qb8"
+    },
+    {
+      "san": "Qd3",
+      "attempts": 1,
+      "latencyMs": 19864,
+      "inputTokens": 1519,
+      "outputTokens": 1250,
+      "centipawnLoss": 39,
+      "bestSan": "Qb7"
+    },
+    {
+      "san": "e4",
+      "attempts": 1,
+      "latencyMs": 21520,
+      "inputTokens": 1323,
+      "outputTokens": 835,
+      "centipawnLoss": 181,
+      "bestSan": "a5"
+    },
+    {
+      "san": "fxe4",
+      "attempts": 1,
+      "latencyMs": 29203,
+      "inputTokens": 1471,
+      "outputTokens": 1658,
+      "centipawnLoss": 31,
+      "bestSan": "fxe4"
+    },
+    {
+      "san": "Nxg4",
+      "attempts": 1,
+      "latencyMs": 36102,
+      "inputTokens": 1298,
+      "outputTokens": 1514,
+      "centipawnLoss": 0,
+      "bestSan": "Nxg4"
+    },
+    {
+      "san": "Bd4",
+      "attempts": 1,
+      "latencyMs": 35431,
+      "inputTokens": 1469,
+      "outputTokens": 2196,
+      "centipawnLoss": 0,
+      "bestSan": "Bd4"
+    },
+    {
+      "san": "Nf2",
+      "attempts": 1,
+      "latencyMs": 36885,
+      "inputTokens": 1338,
+      "outputTokens": 1476,
+      "centipawnLoss": 226,
+      "bestSan": "Ne5"
+    },
+    {
+      "san": "Bxf2",
+      "attempts": 1,
+      "latencyMs": 12782,
+      "inputTokens": 1464,
+      "outputTokens": 624,
+      "centipawnLoss": 38,
+      "bestSan": "Bxf2"
+    },
+    {
+      "san": "Bxh4",
+      "attempts": 1,
+      "latencyMs": 49007,
+      "inputTokens": 1332,
+      "outputTokens": 2153,
+      "centipawnLoss": 260,
+      "bestSan": "a5"
+    },
+    {
+      "san": "Rxh4",
+      "attempts": 1,
+      "latencyMs": 6428,
+      "inputTokens": 1503,
+      "outputTokens": 264,
+      "centipawnLoss": 89,
+      "bestSan": "Bxh4"
+    },
+    {
+      "san": "Qa5",
+      "attempts": 1,
+      "latencyMs": 34338,
+      "inputTokens": 1312,
+      "outputTokens": 1272,
+      "centipawnLoss": 355,
+      "bestSan": "Qxh4"
+    },
+    {
+      "san": "Nxa5",
+      "attempts": 1,
+      "latencyMs": 9124,
+      "inputTokens": 1511,
+      "outputTokens": 474,
+      "centipawnLoss": 0,
+      "bestSan": "Nxa5"
+    },
+    {
+      "san": "Rac8",
+      "attempts": 1,
+      "latencyMs": 29184,
+      "inputTokens": 1297,
+      "outputTokens": 1005,
+      "centipawnLoss": 104,
+      "bestSan": "h6"
+    },
+    {
+      "san": "Kb1",
+      "attempts": 1,
+      "latencyMs": 8208,
+      "inputTokens": 1526,
+      "outputTokens": 349,
+      "centipawnLoss": 216,
+      "bestSan": "e5"
+    },
+    {
+      "san": "Rxc2",
+      "attempts": 1,
+      "latencyMs": 31440,
+      "inputTokens": 1323,
+      "outputTokens": 1170,
+      "centipawnLoss": 199,
+      "bestSan": "h6"
+    },
+    {
+      "san": "Qxc2",
+      "attempts": 1,
+      "latencyMs": 7342,
+      "inputTokens": 1527,
+      "outputTokens": 388,
+      "centipawnLoss": 0,
+      "bestSan": "Kxc2"
+    },
+    {
+      "san": "b3",
+      "attempts": 1,
+      "latencyMs": 18298,
+      "inputTokens": 1261,
+      "outputTokens": 573,
+      "centipawnLoss": 124,
+      "bestSan": "h6"
+    },
+    {
+      "san": "Qxb3",
+      "attempts": 1,
+      "latencyMs": 5366,
+      "inputTokens": 1554,
+      "outputTokens": 243,
+      "centipawnLoss": 0,
+      "bestSan": "Qxb3"
+    },
+    {
+      "san": "Rb8",
+      "attempts": 1,
+      "latencyMs": 16411,
+      "inputTokens": 1238,
+      "outputTokens": 540,
+      "centipawnLoss": 0,
+      "bestSan": "h6"
+    },
+    {
+      "san": "Qxb8#",
+      "attempts": 1,
+      "latencyMs": 2719,
+      "inputTokens": 1601,
+      "outputTokens": 60,
+      "centipawnLoss": 0,
+      "bestSan": "Qxb8#"
+    }
+  ]
+}
