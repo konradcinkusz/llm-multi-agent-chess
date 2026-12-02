@@ -113,13 +113,14 @@ public class SseReaderTests
     [Fact]
     public async Task HeartbeatsCountAsActivityAndKeepTheStreamOpen()
     {
-        // Pings every 60 ms for 600 ms, far past the 200 ms idle limit, then an event: the stream was never idle.
-        var lines = Enumerable.Repeat(new[] { ": ping", "" }, 10).SelectMany(x => x)
+        // Pings every 40 ms for about 620 ms, past the 500 ms idle limit, then an event: the stream was never idle. The limit is 25
+        // times the gap, so a slow CI runner that delays a line by a few hundred milliseconds does not look like silence.
+        var lines = Enumerable.Repeat(new[] { ": ping", "" }, 14).SelectMany(x => x)
             .Concat(["event: GameFinished", "data: {\"result\":\"1-0\"}", ""]).ToArray();
-        using var reader = new StallingReader(lines, delayBetweenLines: TimeSpan.FromMilliseconds(30));
+        using var reader = new StallingReader(lines, delayBetweenLines: TimeSpan.FromMilliseconds(20));
         var messages = new List<GameEventMessage>();
 
-        await foreach (var message in SseReader.ReadAsync(reader, idleTimeout: TimeSpan.FromMilliseconds(200)))
+        await foreach (var message in SseReader.ReadAsync(reader, idleTimeout: TimeSpan.FromMilliseconds(500)))
         {
             messages.Add(message);
         }
