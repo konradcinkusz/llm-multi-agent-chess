@@ -42,10 +42,13 @@ public class BroadcastRunnerTests
             // One pause after every move, so the game lasts exactly its plies times the move delay.
             Assert.Equal(TimeSpan.FromMilliseconds(game.PlyCount * MoveDelayMs), game.FinishedAt!.Value - game.StartedAt!.Value);
 
-            // The next game is created only once the last one has finished, after the game gap.
+            // The next game is created only once the last one has finished, after at most the game gap. Random players play games
+            // of different lengths, so one can run past the start the runner planned for the next slot; then the next game
+            // does not wait the full gap (BroadcastRunnerGapTests pins the rule), so the pause is never longer than the gap.
             if (i > 0)
             {
-                Assert.Equal(TimeSpan.FromSeconds(GapSeconds), game.CreatedAt - games[i - 1].FinishedAt!.Value);
+                var pause = game.CreatedAt - games[i - 1].FinishedAt!.Value;
+                Assert.InRange(pause, TimeSpan.Zero, TimeSpan.FromSeconds(GapSeconds));
             }
         }
 

@@ -13,6 +13,10 @@
  */
 
 .bc-stage {
+    /* One unit: 1% of the stage, which is min(100vw, 100vh * 16 / 9) wide and 9 / 16 as high. The stage cannot use its own
+       cqh for its own grid and padding (on the container they mean the viewport), so those sizes are multiples of this.
+       Children may still use cqh and cqw. */
+    --u: min(1vh, 0.5625vw);
     --bc-bg: #0d1014;
     --bc-ink: #eceff4;
     --bc-muted: rgb(236 239 244 / 0.7);
@@ -22,22 +26,22 @@
     --bc-card: rgb(8 10 14 / 0.86);
 
     /* Landscape sizes (cqh). */
-    --pad: 2.4cqh;
-    --gap: 1.6cqh;
-    --head: 7cqh;
-    --title: 4.4cqh;
-    --player-h: 5.2cqh;
-    --player: 3.4cqh;
-    --board: 76cqh;
-    --status: 3.6cqh;
-    --panel-pad: 1.4cqh 2cqh;
-    --h2: 2.8cqh;
-    --row: 5.2cqh;
-    --fs: 3.3cqh;
-    --swatch: 2cqh;
-    --radius: 1cqh;
-    --card-title: 6cqh;
-    --card-text: 3.4cqh;
+    --pad: calc(var(--u) * 2.4);
+    --gap: calc(var(--u) * 1.6);
+    --head: calc(var(--u) * 7);
+    --title: calc(var(--u) * 4.4);
+    --player-h: calc(var(--u) * 5.2);
+    --player: calc(var(--u) * 3.4);
+    --board: calc(var(--u) * 76);
+    --status: calc(var(--u) * 3.6);
+    --panel-pad: calc(var(--u) * 1.4) calc(var(--u) * 2);
+    --h2: calc(var(--u) * 2.8);
+    --row: calc(var(--u) * 5.2);
+    --fs: calc(var(--u) * 3.3);
+    --swatch: calc(var(--u) * 2);
+    --radius: calc(var(--u) * 1);
+    --card-title: calc(var(--u) * 6);
+    --card-text: calc(var(--u) * 3.4);
 
     position: absolute;
     left: 50%;
@@ -216,9 +220,10 @@
     max-width: none;
 }
 
-/* Board coordinates are drawn at 16 units of an 800-unit board, far below a readable size on screen. They are hidden. */
+/* Board coordinates (a-h, 1-8) are drawn at 16 units of an 800-unit board, too small to read on a stream. The stage draws them at 26. */
 .bc-board ::deep .coord {
-    display: none;
+    font-size: 26px;
+    font-weight: 700;
 }
 
 /* Cards that cover the board: intermission, technical break */
@@ -377,22 +382,23 @@
 /* Portrait: a phone held upright. Forced by ?view=mobile (.bc-portrait), or automatic on a narrow portrait viewport. */
 @media (max-aspect-ratio: 3 / 4) {
     .bc-stage {
-        --pad: 3cqw;
-        --gap: 1.6cqw;
-        --head: 8.4cqw;
-        --title: 4.6cqw;
-        --player-h: 6.4cqw;
-        --player: 4.2cqw;
-        --board: 94cqw;
-        --status: 3.3cqw;
-        --panel-pad: 1.1cqw 2.2cqw;
-        --h2: 2.9cqw;
-        --row: 3.7cqw;
-        --fs: 3.25cqw;
-        --swatch: 2.8cqw;
-        --radius: 1.6cqw;
-        --card-title: 7cqw;
-        --card-text: 4.2cqw;
+        --u: min(1vw, 0.4615vh);
+        --pad: calc(var(--u) * 3);
+        --gap: calc(var(--u) * 1.6);
+        --head: calc(var(--u) * 8.4);
+        --title: calc(var(--u) * 4.6);
+        --player-h: calc(var(--u) * 6.4);
+        --player: calc(var(--u) * 4.2);
+        --board: calc(var(--u) * 94);
+        --status: calc(var(--u) * 3.3);
+        --panel-pad: calc(var(--u) * 1.1) calc(var(--u) * 2.2);
+        --h2: calc(var(--u) * 2.9);
+        --row: calc(var(--u) * 3.7);
+        --fs: calc(var(--u) * 3.25);
+        --swatch: calc(var(--u) * 2.8);
+        --radius: calc(var(--u) * 1.6);
+        --card-title: calc(var(--u) * 7);
+        --card-text: calc(var(--u) * 4.2);
 
         width: min(100vw, calc(100vh * 9 / 19.5));
         aspect-ratio: 9 / 19.5;
@@ -425,22 +431,23 @@
 
 /* The same portrait layout, forced by ?view=mobile on any screen. Keep in step with the media block above. */
 .bc-stage.bc-portrait {
-    --pad: 3cqw;
-    --gap: 1.6cqw;
-    --head: 8.4cqw;
-    --title: 4.6cqw;
-    --player-h: 6.4cqw;
-    --player: 4.2cqw;
-    --board: 94cqw;
-    --status: 3.3cqw;
-    --panel-pad: 1.1cqw 2.2cqw;
-    --h2: 2.9cqw;
-    --row: 3.7cqw;
-    --fs: 3.25cqw;
-    --swatch: 2.8cqw;
-    --radius: 1.6cqw;
-    --card-title: 7cqw;
-    --card-text: 4.2cqw;
+    --u: min(1vw, 0.4615vh);
+    --pad: calc(var(--u) * 3);
+    --gap: calc(var(--u) * 1.6);
+    --head: calc(var(--u) * 8.4);
+    --title: calc(var(--u) * 4.6);
+    --player-h: calc(var(--u) * 6.4);
+    --player: calc(var(--u) * 4.2);
+    --board: calc(var(--u) * 94);
+    --status: calc(var(--u) * 3.3);
+    --panel-pad: calc(var(--u) * 1.1) calc(var(--u) * 2.2);
+    --h2: calc(var(--u) * 2.9);
+    --row: calc(var(--u) * 3.7);
+    --fs: calc(var(--u) * 3.25);
+    --swatch: calc(var(--u) * 2.8);
+    --radius: calc(var(--u) * 1.6);
+    --card-title: calc(var(--u) * 7);
+    --card-text: calc(var(--u) * 4.2);
 
     width: min(100vw, calc(100vh * 9 / 19.5));
     aspect-ratio: 9 / 19.5;

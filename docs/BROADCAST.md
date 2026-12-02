@@ -50,7 +50,10 @@ running; detach with `Ctrl-b d` in tmux and reattach with `tmux attach`.
 
 **Timing model (one rule).** The planned start and end of each game are estimates, not appointments. The runner never waits for
 a clock time: it plays the first game when you press **Start**, and every next game one **game gap** after the previous game left
-*running* (finished, skipped after three failed attempts, or cut off by a restart). Whenever a game leaves *running*, the app
+*running* (finished, skipped after three failed attempts, or cut off by a restart), less any lateness: the app compares the end of the game
+with the start it had planned for the next game when it last re-timed. A game that ended at or after that start (it ran longer than the
+estimate) is followed by the next game at once; one that ended within the gap before it waits only for what is left of the gap. A game
+that ended early keeps the whole gap. Whenever a game leaves *running*, the app
 re-times the games still to play from that moment (the next one at the end plus the gap, the rest back to back, each as long as the
 games already played took on average, or at its planned length before any game has finished) and moves the schedule's end to the end of its last game. The "Up next" times and the end on `/broadcast` therefore
 follow what really happened: a game that fails and is skipped does not push the next game out to its original time. The
