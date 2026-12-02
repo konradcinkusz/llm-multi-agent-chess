@@ -299,7 +299,7 @@ public sealed class BroadcastRunner(
             {
                 await FinishSlotAsync(slotId, SlotState.Finished, null, ct);
                 var endedAt = clock.GetUtcNow();
-                var nextStart = endedAt + attempt!.Gap;
+                var nextStart = endedAt + GapAfter(endedAt, await NextPendingStartAsync(scheduleId, ct), attempt!.Gap);
                 await RetimeAsync(scheduleId, slotId, endedAt, nextStart, attempt.Gap, ct);
                 await HoldAsync(scheduleId, nextStart, ct);
                 return;
@@ -311,7 +311,7 @@ public sealed class BroadcastRunner(
                 logger.LogWarning("Broadcast slot {SlotId} is skipped after {Attempts} failed attempts", slotId, attempt.SlotAttempts);
                 await FinishSlotAsync(slotId, SlotState.Skipped, $"skipped after {MaxAttempts} attempts: the model gave no reply", ct);
                 var skippedAt = clock.GetUtcNow();
-                var nextAfterSkip = skippedAt + attempt.Gap;
+                var nextAfterSkip = skippedAt + GapAfter(skippedAt, await NextPendingStartAsync(scheduleId, ct), attempt.Gap);
                 await RetimeAsync(scheduleId, slotId, skippedAt, nextAfterSkip, attempt.Gap, ct);
                 await HoldAsync(scheduleId, nextAfterSkip, ct);
                 return;
@@ -407,6 +407,39 @@ public sealed class BroadcastRunner(
         RetimeSlots(schedule, slots, leftSlotId, endedAt, firstStart, gap, await PlayedLengthAsync(db, slots, ct));
         await db.SaveChangesAsync(ct);
         signals.Publish();
+    }
+
+    /// <summary>The planned start of the first pending slot, as the last re-timing set it, or null when none is pending.</summary>
+    private async Task<DateTimeOffset?> NextPendingStartAsync(Guid scheduleId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var starts = await db.BroadcastSlots.AsNoTracking()
+            .Where(s => s.ScheduleId == scheduleId && s.State == SlotState.Pending)
+            .OrderBy(s => s.Index)
+            .Select(s => s.PlannedStart)
+            .Take(1)
+            .ToListAsync(ct);
+        return starts.Count == 0 ? null : starts[0];
+    }
+
+    /// <summary>
+    /// The pause between two games. It is the game gap while the schedule is on time, and it is eaten by lateness: a game that ends
+    /// after the re-timed start of the next slot (it ran longer than the estimate) is followed at once by the next game, and one that
+    /// ends within the gap before that start waits only for what is left of it. The gap never grows, and a slot with no planned start
+    /// (none pending) keeps the whole gap.
+    /// </summary>
+    /// <param name="endedAt">When the game left running.</param>
+    /// <param name="nextPlannedStart">The planned start of the first pending slot, as the last re-timing left it.</param>
+    /// <param name="gap">The configured game gap.</param>
+    public static TimeSpan GapAfter(DateTimeOffset endedAt, DateTimeOffset? nextPlannedStart, TimeSpan gap)
+    {
+        if (nextPlannedStart is not { } planned)
+        {
+            return gap;
+        }
+
+        var remaining = planned - endedAt;
+        return remaining >= gap ? gap : remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
     /// <summary>
