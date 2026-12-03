@@ -53,6 +53,28 @@ public class CopilotSessionSettingsTests
         Assert.Equal("sk-test-secret", config.Provider.ApiKey);
     }
 
+    [Fact]
+    public void AnOllamaModelIsAnOpenAiCompatibleProviderWithNoKeyAndTheOllamaTagAsModel()
+    {
+        var custom = new CustomModelOptions
+        {
+            Id = "ollama-llama3",
+            ProviderType = "openai",
+            BaseUrl = "http://127.0.0.1:11434/v1",
+            Model = "llama3.2:3b",
+        };
+
+        var config = CopilotSessionSettings.ForCustomModel(
+            new LlmConversationOptions("ollama-llama3", Prompt, TimeSpan.FromSeconds(5)), custom);
+
+        Assert.Equal("llama3.2:3b", config.Model);
+        Assert.Equal("openai", config.Provider!.Type);
+        Assert.Equal("http://127.0.0.1:11434/v1", config.Provider.BaseUrl);
+        Assert.Equal("chat-completions", config.Provider.WireApi);
+        Assert.Equal("llama3.2:3b", config.Provider.WireModel);
+        Assert.Null(config.Provider.ApiKey);
+    }
+
     [Theory]
     [InlineData("anthropic", "https://api.anthropic.com", "anthropic", null)]
     [InlineData("openai", "https://api.openai.com/v1", "openai", "chat-completions")]

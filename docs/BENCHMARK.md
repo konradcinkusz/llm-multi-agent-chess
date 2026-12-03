@@ -191,6 +191,27 @@ scripts/benchmark.sh --candidate my-llama --opponents fake-b,random --games 4 --
 For a model you train yourself, the same applies with `--candidate my-llama` in place of a Copilot id. Use the same
 reference panel as the other candidates, so the reports are comparable.
 
+### Ollama (local models)
+
+Ollama serves an OpenAI-compatible API under `/v1`, so it is a custom model of type `openai`. It takes no key, so you set no
+secret parameter. `Model` is the Ollama tag as `ollama list` prints it; `Id` is yours (no `@`, `~` or spaces). Start Ollama and pull the model first, then declare it:
+
+```bash
+ollama pull llama3.2:3b
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:Id" "ollama-llama3"
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:DisplayName" "Llama 3.2 3B (Ollama)"
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:ProviderType" "openai"
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:BaseUrl" "http://127.0.0.1:11434/v1"
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:Model" "llama3.2:3b"
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:UsdPerMillionInput" "0"
+dotnet user-secrets --project src/Chess.AppHost set "Arena:CustomModels:0:UsdPerMillionOutput" "0"
+```
+
+The two zero prices make a local model count as free instead of "price unknown". Small local models often answer with
+illegal moves; the arena records each and forfeits the side after `Arena:MaxAttemptsPerMove` attempts, with no fallback move.
+Unit tests pin the settings an Ollama entry produces (`CopilotSessionSettingsTests`, `ArenaOptionsTests`). No live Ollama run
+has been done, so the first one is still to be confirmed, with the caveat below.
+
 **Not verified yet.** A custom model is listed only while the Copilot runtime is `Ready`, so the app must be running with its
 Copilot runtime, even for a local endpoint. Whether a provider session also needs a Copilot sign-in is **not verified**. The
 owner's live run will settle it; until then, treat it as unconfirmed. If a sign-in turns out to be needed, the Copilot runtime
