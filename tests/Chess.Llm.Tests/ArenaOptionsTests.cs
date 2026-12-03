@@ -19,6 +19,21 @@ public class ArenaOptionsTests
     }
 
     [Fact]
+    public void AnOllamaEntryWithNoApiKeyPassesValidation()
+    {
+        var result = Validate(Valid(c =>
+        {
+            c.Id = "ollama-llama3";
+            c.BaseUrl = "http://127.0.0.1:11434/v1";
+            c.Model = "llama3.2:3b";
+            c.UsdPerMillionInput = 0;
+            c.UsdPerMillionOutput = 0;
+        }));
+
+        Assert.True(result.Succeeded);
+    }
+
+    [Fact]
     public void AnIdWithAtIsRejectedWithAMessageNamingTheEntry()
     {
         var result = Validate(Valid(c => c.Id = "my-model@high"));
