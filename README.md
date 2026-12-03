@@ -107,6 +107,7 @@ the invariants are in [CLAUDE.md](CLAUDE.md); the decisions behind them are in [
 | Cost in AI credits, and the estimates | [docs/COST.md](docs/COST.md) |
 | The 24 h broadcast runbook, and the game reports on GitHub | [docs/BROADCAST.md](docs/BROADCAST.md) |
 | Viewer-paid games | [docs/REQUESTS.md](docs/REQUESTS.md) |
+| Models on DeepInfra: which can play, and how to add one | [docs/DEEPINFRA.md](docs/DEEPINFRA.md) |
 | The public results site | [docs/PUBLIC-SITE.md](docs/PUBLIC-SITE.md) |
 | The results archive | [docs/RESULTS-ARCHIVE.md](docs/RESULTS-ARCHIVE.md) |
 | Prerequisites, data, settings and API routes | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
