@@ -1,4 +1,378 @@
 \section{Rating system}
 \label{chap:rating}
 
-This chapter is maintained on the rating-system documentation branch.
+\finding{The arena ranks models by a published, deterministic formula, and every number it prints carries its own uncertainty.}
+
+This chapter describes how finished games become ratings. The calculation lives in \repopath{src/Chess.Rating}, a pure
+library with no clock, no I/O and no database. The inputs are read by \repopath{src/Chess.Api/Ratings}, the snapshots are
+written by \repopath{src/Chess.Api/Results/RatingSnapshotWriter.cs}, and the published formula is \repopath{docs/RATING.md}.
+Where this chapter and the code differ, the code is described and the difference is listed in
+Section~\ref{sec:rating-deviations}. Nothing in this chapter changes the code.
+
+\subsection{Inputs: which games are rated}
+\label{sec:rating-inputs}
+
+\texttt{RatedGameLoader} reads a game into the rating when it was created with \texttt{Rated = true} and its result is
+not \texttt{*}. Every game whose result is \texttt{*} (aborted, interrupted or unfinished) is left out by that filter. The result
+string is mapped to the score of White, $s$, by \texttt{ScoreOf}:
+
+\begin{center}
+\begin{tabularx}{0.8\linewidth}{lX}
+\toprule
+Stored result & Score $s$ of White \\
+\midrule
+\texttt{1-0} & $1$ \\
+\texttt{1/2-1/2} & $\frac{1}{2}$ \\
+\texttt{0-1} & $0$ \\
+anything else & exception: a rated game with another result is a bug upstream, not a draw \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+A side is identified by its model id, except that a random side is always \repopath{random}, whatever id the row
+stores. The model id carries the reasoning effort and the prompt style when it names them, so each such variant is a
+separate player in the one fit. \texttt{Canonical} sorts the games by White id, Black id and score, using ordinal
+comparison, and rejects a score outside $[0,1]$. Every sum in the calculation runs over this order, so the result is
+a function of the multiset of games and not of the order in which they were played.
+
+Move statistics are summed by the database, one group per side and model: the number of moves, the number of moves
+whose first attempt was accepted, the number of annotated moves and their total centipawn loss. The API passes these to
+the calculation as \texttt{PlayerMoveStats}, which holds only the model, the move count, the first-attempt count and an
+average centipawn loss (ACPL). The ACPL is defined only when every move of that player is annotated; otherwise it is
+unknown rather than a biased average.
+
+\subsection{Strength: penalised Bradley--Terry with a White advantage}
+\label{sec:rating-strength}
+
+For a game between White $w$ and Black $b$, the expected score of White is
+\begin{equation}
+E_g = \frac{1}{1 + 10^{-(R_w + \eta - R_b)/400}}, \qquad K = \frac{\ln 10}{400},\quad E_g = \sigma\!\left(K\,(R_w + \eta - R_b)\right),
+\end{equation}
+where $\sigma(x) = 1/(1+e^{-x})$. The ratings $R_i$ are on an Elo-like scale, and $\eta$ is the first-move advantage of
+White, fitted from the data rather than assumed. Because $\eta$ is fitted and then removed from the comparison of two
+models (Section~\ref{sec:rating-rqc}), a rating never depends on the colour a model happened to play.
+
+All $R_i$ and $\eta$ are fitted together by maximising the penalised log-likelihood
+\begin{equation}
+\ell = \sum_{g} \Bigl[ s_g \ln E_g + (1 - s_g)\ln(1 - E_g) \Bigr] - \sum_{i} \frac{R_i^2}{2\sigma^2}.
+\end{equation}
+Draws enter with $s_g = \frac{1}{2}$, the usual ties-split quasi-likelihood. The penalty is a weak Gaussian prior with
+$\sigma = $ \texttt{PriorSigma} $= 350$. It applies to the $R_i$ only, not to $\eta$. Without it, a model with a perfect
+record has no finite rating. Setting \texttt{PriorSigma = null} removes it, which the test vectors use.
+
+With $K$ and the residual $K(s_g - E_g)$, the gradient and the curvature of $\ell$ are
+\[
+\frac{\partial \ell}{\partial R_i} = K\sum_{g:\, w_g = i}(s_g - E_g) \;-\; K\sum_{g:\, b_g = i}(s_g - E_g) \;-\; \frac{R_i}{\sigma^2},
+\qquad
+\frac{\partial \ell}{\partial \eta} = K \sum_{g} (s_g - E_g),
+\]
+\[
+-\frac{\partial^2 \ell}{\partial \theta_p\, \partial \theta_q} = \sum_{g} K^2 E_g (1 - E_g)\, \epsilon_{gp}\, \epsilon_{gq} \;+\; \frac{\mathbf{1}[p = q \le n-1]}{\sigma^2}.
+\]
+where $\theta = (R_0, \dots, R_{n-1}, \eta)$ and $\epsilon_{gp} = \pm 1$ is the sign with which game $g$ enters parameter $p$
+($+1$ for White's rating and for $\eta$, $-1$ for Black's rating). The penalty adds $1/\sigma^2$ to the diagonal of each
+$R_i$ only, not to $\eta$. The curvature matrix is positive definite.
+
+\texttt{BradleyTerry.Fit} solves the concave problem by Newton's method. Each step solves the linear system with a
+Cholesky factorisation, after adding a ridge of $10^{-9}$ to the diagonal. The ridge keeps the system solvable where the
+common shift of all ratings is undetermined, and it is far below the rating scale. A step is accepted only when it does
+not lower $\ell$; otherwise its length is halved, up to 60 times. Iteration stops when no step was accepted, or when the
+largest component of the step actually applied is below $10^{-6}$, and never after 10\,000 iterations. Without a prior the step is centred,
+so that it does not drift along the invariant shift.
+
+\paragraph{Anchor.} After the fit, every rating is shifted by a constant so that the reference model sits at
+\texttt{AnchorRating} $= 0$. The reference is \repopath{random} when it has rated games. Otherwise the shift makes the mean
+of all $R_i$ equal to \texttt{AnchorRating}. A rating of 400 then reads: expected score $0.91$ against a player that moves
+at random.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\texttt{RatingOptions} field & Default and meaning \\
+\midrule
+\texttt{AnchorModel}, \texttt{AnchorRating} & \texttt{random}, $0$: the reference and its rating \\
+\texttt{PriorSigma} & $350$; \texttt{null} disables the prior (test vectors only) \\
+\texttt{BootstrapSamples}, \texttt{Seed} & $200$ resamples; seed $20261024$ \\
+\texttt{ProvisionalBelowGames} & $20$ rated games \\
+\texttt{ResultWeight} & $0.75$, the weight of the expected score in RQC \\
+\texttt{MoveQualityWeight} & $0.6$, the weight of move quality in $Q$ \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Move quality: legality and centipawn loss}
+\label{sec:rating-quality}
+
+Move quality is computed from the moves a player actually made in rated games. Legality is the share of moves whose
+first attempt was accepted:
+\begin{equation}
+L_i = \frac{\textrm{first-attempt-legal moves of } i}{\textrm{moves of } i} \in [0, 1].
+\end{equation}
+When Stockfish has annotated every move of a player, the move quality is
+\begin{equation}
+MQ_i = \frac{1}{1 + \mathrm{ACPL}_i / 100} \in (0, 1], \qquad \mathrm{ACPL}_i = \textrm{mean centipawn loss of } i,
+\end{equation}
+so an ACPL of 0 gives $1.0$, 100 gives $0.5$ and 300 gives $0.25$. The quality blends the two:
+\begin{equation}
+Q_i = \left\{ \begin{array}{ll} 0.6\, MQ_i + 0.4\, L_i & \textrm{when } MQ_i \textrm{ is known} \\ L_i & \textrm{otherwise.} \end{array} \right.
+\end{equation}
+The weight $0.6$ is \texttt{MoveQualityWeight}. \texttt{SkillOf} gives the four cases of the table below. The response
+reports whether a move quality was used, so an engine-backed $Q$ is never read as if it were legality alone.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lXXX}
+\toprule
+Case & $L$ & $MQ$ & $Q$ \\
+\midrule
+moves $> 0$, every move annotated & $\mathrm{legal}/\mathrm{moves}$ & $1/(1+\mathrm{ACPL}/100)$ & $0.6\,MQ + 0.4\,L$ \\
+moves $> 0$, some move unannotated & $\mathrm{legal}/\mathrm{moves}$ & unknown & $L$ \\
+no moves, random side & $1$ (legal by construction) & unknown & $1$ \\
+no moves, any other side & $0$ (no free move) & unknown & $0$ \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+A model whose moves were never legal on the first attempt, and whose move quality is unknown, therefore has $Q = 0$, and
+loses every comparison that depends on quality.
+
+\subsection{The relative coefficient RQC}
+\label{sec:rating-rqc}
+
+The relative coefficient answers the question the product exists for: how good is model $A$ relative to model $B$.
+\[
+\begin{array}{rcl}
+E(A,B) & = & \frac{1}{1 + 10^{(R_B - R_A)/400}} \quad\textrm{(expected score, colour-neutral)}, \\[1ex]
+QS(A,B) & = & \frac{Q_A}{Q_A + Q_B} \quad\textrm{(quality share; $0.5$ when both are $0$)}, \\[1ex]
+RQC(A,B) & = & 0.75\, E(A,B) + 0.25\, QS(A,B).
+\end{array}
+\]
+$E$ compares the two ratings directly, so the first-move term $\eta$ does not enter it. The Elo-equivalent gap of a
+coefficient is $\Delta^* = 400\,\log_{10}\!\bigl(RQC/(1-RQC)\bigr)$: the rating gap that would give the same expected score.
+
+The coefficient has these properties, each of which is a unit test (Section~\ref{sec:rating-vectors}):
+\begin{itemize}
+\item $0 < RQC < 1$, and $RQC = 0.5$ means equal;
+\item antisymmetry: $RQC(A,B) + RQC(B,A) = 1$, since $E$ and $QS$ are both antisymmetric;
+\item it uses every rated game, not only the games between $A$ and $B$. The direct record is shown beside it, never
+instead of it: \texttt{HeadToHeadGames} and \texttt{HeadToHeadScore}, the mean score of $A$ in its direct games, or
+null when there are none.
+\end{itemize}
+
+The worked case of vector V2 (Section~\ref{sec:rating-vectors}): with $R_A - R_B = 400\log_{10} 3$ we get $E = 0.75$, and
+with equal quality $QS = 0.5$, so
+\[
+RQC(A,B) = 0.75 \cdot 0.75 + 0.25 \cdot 0.5 = 0.6875.
+\]
+
+\subsection{Arena score and leaderboard order}
+\label{sec:rating-arena}
+
+The arena score places each model against the whole field:
+\begin{equation}
+AS_i = \frac{100}{n - 1} \sum_{j \neq i} RQC(i,j), \qquad AS_i = 50 \textrm{ when } n = 1,
+\end{equation}
+where $n$ is the number of rated models. Fifty is the average of the field. The leaderboard has two orders, selected by
+\texttt{GET /api/ratings?order=} and applied by \texttt{RatingCalculator.Order}. Provisional models sort after the others
+in both.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Order & Sort keys, in sequence \\
+\midrule
+\texttt{score} (default) & $AS$ descending, then $R$ descending, then model id \\
+\texttt{conservative} & lower bound $AS_{\textrm{low}}$ descending, then $AS$, then $R$, then model id \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The conservative order ranks a model with more games (a narrower interval) above one with the same point score and fewer
+games. It changes only the sequence of the rows, never a number.
+
+\subsection{Uncertainty: the seeded bootstrap}
+\label{sec:rating-bootstrap}
+
+Every interval is a percentile interval of a seeded bootstrap. The procedure of \texttt{RatingEngine} is:
+\begin{enumerate}
+\item draw $B = 200$ resamples of the rated games, each of $n_g$ games drawn uniformly with replacement, using one
+\texttt{Random} generator seeded with $20261024$; the draws are made in sequence, so they do not depend on scheduling;
+\item refit the strengths on each resample with the same prior, anchor and options as the point estimate;
+\item compute each interval from the resampled values, with the 2.5th and 97.5th percentiles. The fits run in parallel,
+but each writes to its own index, so the result is the same on every run.
+\end{enumerate}
+
+The percentile is taken by linear interpolation in the sorted sample $x_0 \le \dots \le x_{N-1}$ at position $p(N-1)$:
+\[
+\mathrm{Pct}(p) = x_{\lfloor q \rfloor} + \bigl(x_{\lfloor q \rfloor + 1} - x_{\lfloor q \rfloor}\bigr)(q - \lfloor q \rfloor),
+\qquad q = p\,(N-1), \quad p \in \{0.025,\ 0.975\}.
+\]
+Each interval is built from its own sample.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Interval & Sample \\
+\midrule
+$R$: \texttt{CiLow}, \texttt{CiHigh} & the rating of the model in each resample that contains it \\
+RQC: \texttt{RqcLow}, \texttt{RqcHigh} & $RQC$ recomputed on each resample that contains both models, with the point-estimate $Q$ held fixed \\
+$AS$: \texttt{ArenaScoreLow}, \texttt{ArenaScoreHigh} & $AS$ recomputed on each resample from the models that resample rated \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Move statistics are not resampled. With no samples (\texttt{BootstrapSamples = 0} or no games) an interval collapses to
+its point estimate. The interval describes the variation within the observed games. It does not forecast the next game.
+
+\subsection{Provisional models and significance}
+\label{sec:rating-significance}
+
+\paragraph{Provisional.} A model is provisional when it has fewer than \texttt{ProvisionalBelowGames} $= 20$ rated games,
+or when its rating interval is wider than $200$:
+\[
+\textrm{provisional} \Leftrightarrow \mathrm{games} < 20 \;\lor\; (\mathrm{CiHigh} - \mathrm{CiLow}) > 200.
+\]
+Provisional models carry a badge and sort after the rest.
+
+\paragraph{Significance.} The user interface applies one rule everywhere
+(\texttt{Chess.Web} \texttt{Significance.IsSignificant}). A pairwise result is called significant only when both of these
+hold:
+\begin{enumerate}
+\item the interval excludes $0.5$ by a real margin and is not a point:
+\[
+\mathrm{RqcHigh} - \mathrm{RqcLow} > 10^{-6} \quad\textrm{and}\quad \bigl(\mathrm{RqcLow} > 0.5 + 10^{-6} \;\lor\; \mathrm{RqcHigh} < 0.5 - 10^{-6}\bigr);
+\]
+\item both models are established: each is present in the ratings and is not provisional.
+\end{enumerate}
+The point value is not used. An interval that contains $0.5$ is never significant, however far the point estimate is from
+$0.5$. The width check in the first condition matters for the smallest samples: with one game every resample is identical,
+so the interval is a point, and floating-point noise could otherwise pass the margin test. When a result fails only the
+second condition, the page adds \emph{Not yet significant: too few games (need 20 rated games per model).} That note is
+shown whenever a model is provisional, which can also happen for a rating interval wider than 200 (Section~\ref{sec:rating-deviations}).
+
+\subsection{Determinism and purity}
+\label{sec:rating-determinism}
+
+\finding{The same games give the same numbers, to the last digit, on every run and under any game order.}
+
+\begin{itemize}
+\item \repopath{src/Chess.Rating/Chess.Rating.csproj} declares no package and no project reference. The library reads no
+clock, performs no I/O and uses no database or EF type.
+\item The only randomness is the bootstrap generator, \texttt{new Random(Seed)}. Its seed is a fixed option.
+\item Games are put in canonical order before any sum. The Newton iteration uses a fixed order of operations, and the
+parallel fits write to fixed indices.
+\item The API does not store the leaderboard. \texttt{RatingMemo} keeps the last computation per scope, keyed by a
+\texttt{RatedDataVersion} (the number of rated games, the newest finish, the move counts and the centipawn-loss sum). It
+recomputes when that version changes, and it is dropped on restart.
+\end{itemize}
+
+The test vectors assert exact equality where the claim is exact: the reversed game order (V5), the repeated seeded run
+(V6) and the arena interval (V13).
+
+\subsection{Snapshots and history}
+\label{sec:rating-snapshots}
+
+\texttt{RatingSnapshotWriter} appends one batch for each rated, decided game, in finish order (\texttt{FinishedAt}, then
+\texttt{Id}). A batch is the report over every rated game up to and including that game, computed with the default
+\texttt{RatingOptions}. It writes one row per model:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Column & Content \\
+\midrule
+\texttt{AfterGameId}, \texttt{TakenAt}, \texttt{RatedGames} & the last game of the batch, the clock time of the write, the number of rated games the batch covers \\
+\texttt{Model}, \texttt{Rating}, \texttt{CiLow}, \texttt{CiHigh} & the rating and its bootstrap interval \\
+\texttt{ArenaScore}, \texttt{Games}, \texttt{Provisional} & the arena score, the model's game count, the provisional flag \\
+\texttt{FormulaVersion} & \texttt{"1"} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The newest row names the last game it covers. A restart resumes after that game, and a batch is never written twice.
+The writer is guarded by a single gate, so the background service and the archive import do not write the same batch.
+Snapshots are history only. The one read that is not a cursor, \texttt{RatingHistory}, feeds the rating-over-time chart,
+and no calculation reads them back. The snapshot rows hold neither $RQC$ nor the arena-score interval.
+
+\subsection{What the formula leaves out}
+\label{sec:rating-exclusions}
+
+Latency, input and output tokens, and cost are recorded for every move and shown beside the ranking. They are never part of
+$R$, $Q$, $RQC$ or $AS$. The exclusion is structural, not a convention:
+\begin{itemize}
+\item \texttt{PlayerMoveStats} has only the model, the move count, the first-attempt count and the ACPL; the
+\texttt{RatedGameLoader} query selects only the colour, the attempts and the centipawn loss of each move;
+\item \texttt{RatingOptions} has no cost, latency or token input, and \texttt{Chess.Rating} takes none.
+\end{itemize}
+Cost is expressed in AI credits, with a dollar figure at \texttt{Arena:Cost:UsdPerAiCredit}. That figure is for display.
+The cost reading is a trade-off that the reader makes; it is not folded into the ranking.
+
+\subsection{Consumers}
+\label{sec:rating-consumers}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Consumer & Use of the calculation \\
+\midrule
+\texttt{GET /api/ratings} & leaderboard; \texttt{order=score} (default) or \texttt{conservative} \\
+\texttt{GET /api/ratings/pairwise?a=\&b=} & one cell of the matrix, or \texttt{Pairwise} when the pair is not in it \\
+\texttt{GET /api/ratings/matrix} & every ordered pair of distinct models \\
+\texttt{RatingMemo} & one \texttt{ComputeWithMatrix} per scope and data version \\
+Benchmark report & \texttt{Compute} and \texttt{Pairwise} with default options \\
+\texttt{RatingSnapshotWriter} & one \texttt{Compute} per batch \\
+\texttt{Significance} (Web) & the significance rule and the provisional check, used by the Results page, the head-to-head reading and the static site \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Test vectors}
+\label{sec:rating-vectors}
+
+The vectors are the acceptance tests of the formula. Vectors V1 to V9 are in \texttt{RatingVectorTests}, and V10 to V13
+in \texttt{ConservativeOrderTests}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Vector & Asserts \\
+\midrule
+V1 & six wins to two losses gives $R_A - R_B = 400\log_{10}3 \approx 190.85$, and $\eta \approx 0$ with no prior \\
+V2 & equal quality gives $RQC(A,B) = 0.6875$ \\
+V3 & $RQC(A,B) + RQC(B,A) = 1$ \\
+V4 & $R_{\textrm{random}} = 0$ and a perfect record stays finite and above 400 \\
+V5 & reversed game order gives an identical report \\
+V6 & the same seed gives identical intervals on every run \\
+V7 & ten games make a model provisional \\
+V8 & $ACPL = 100$ and $L = 0.5$ give $MQ = Q = 0.5$ \\
+V9 & without Stockfish, $Q = L$ and $MQ$ is null \\
+V10 & $AS_{\textrm{low}} \le AS \le AS_{\textrm{high}}$, with positive width \\
+V11 & the model with 30 games has the wider arena interval than the one with 300 \\
+V12 & equal $AS$: the model with more games ranks first under \texttt{conservative}, and the model with the higher rating first under \texttt{score} \\
+V13 & the same seed gives identical arena intervals \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Where the code and RATING.md differ}
+\label{sec:rating-deviations}
+
+\finding{These are the differences this chapter found. The code is the reference here, and each item needs a decision by the owner.}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{p{3.2cm}XX}
+\toprule
+Topic & RATING.md & Code \\
+\midrule
+Move statistics of the leaderboard & move statistics are for LLM sides only (\S4) & \texttt{RatedGameLoader} sums every rated move by model id, random included \\
+ACPL in snapshots & ACPL is unknown when any move is unannotated (\S4) & \texttt{RatingSnapshotWriter} averages the annotated moves; the leaderboard requires every move to be annotated \\
+Established player for significance & at least 20 rated games (\S5, condition c) & the \texttt{Provisional} flag, which also includes a rating interval wider than 200; the note still says ``too few games'' \\
+Minimum games & \texttt{ProvisionalBelowGames} (\S6) & \texttt{Significance.MinimumRatedGames} is a separate constant of 20, so changing the option does not change the UI rule \\
+Result weight of pairwise cells & \texttt{ResultWeight} from the options & \texttt{Pairwise} and the matrix use the default $0.75$; the arena score uses the option \\
+Convergence & maximum change of $R$ below $10^{-6}$ (\S3) & the scaled step is below $10^{-6}$, or no step was accepted \\
+Solver & Newton or gradient ascent (\S3) & Newton with step halving and a $10^{-9}$ ridge only \\
+Quality share with zero quality & not stated & $QS = 0.5$ when both qualities are $0$ \\
+RQC interval & not stated & $Q$ held at the point estimate; resamples that lack either model are skipped \\
+\bottomrule
+\end{tabularx}
+\end{center}
