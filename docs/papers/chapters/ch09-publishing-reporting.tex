@@ -1,4 +1,368 @@
 \section{Site publishing and game reports}
 \label{chap:publishing-reporting}
 
-This chapter is maintained on the publishing-and-reporting documentation branch.
+\finding{The public results site is a folder of static files, built from the results archive and deployed by GitHub Actions.
+Game reports are comments on one GitHub issue, and that issue is the only record of which reports were posted.}
+
+This chapter explains how the arena turns its results into public pages and how it posts game reports. It covers the static
+export, the boundaries on which data may become public, the guarantee that no exported page runs a script, the GitHub Pages
+deployment, the advanced branch publisher, the reporter process and the report endpoint, the cost and rating boundary, and
+the failure behaviour of each part. Each claim names the code or the test that backs it. Where a setting has a default, the
+default is given.
+
+\subsection{Scope and sources}
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}l >{\raggedright\arraybackslash}X}
+\toprule
+Area & Code (under \repopath{src/}) \\
+\midrule
+Static site export & \repopath{Chess.Web/Site/}: \repopath{SiteExporter.cs}, \repopath{SiteRenderer.cs}, \repopath{SiteLoader.cs},
+\repopath{SiteOutput.cs}, \repopath{SiteGames.cs}; pages in \repopath{Chess.Web/Components/Site/} \\
+Branch publisher & \repopath{Chess.Web/Site/Publishing/}: \repopath{GitSitePublisher.cs}, \repopath{SiteExportCoordinator.cs},
+\repopath{SiteAutoPublisher.cs}, \repopath{SiteFolders.cs}, \repopath{GitProcess.cs}, \repopath{GitRemote.cs} \\
+Results archive & \repopath{Chess.Api/Results/Archive/}: \repopath{GameRecord.cs}, \repopath{ResultsArchive.cs},
+\repopath{ArchiveImportService.cs}; the files themselves in \repopath{results/} \\
+Pages workflows & \repopath{.github/workflows/publish-site.yml}, \repopath{.github/workflows/deploy-pages.yml} \\
+Game reports & \repopath{Chess.Api/Reports/} (builder, commentator, endpoint); reporter process \repopath{Chess.Reporter/} \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Two inputs, one export}
+
+The public site has two ways to be produced. Both run the same export code (\repopath{SiteExporter.cs}) against the API. They
+differ only in which games the API holds.
+
+\begin{verbatim}
+CI path: the public URL (publish-site.yml)
+
+results/games/YYYY/MM/<id>.json      one immutable file per game (git)
+        |  ArchiveImportService, at API start-up
+        v
+API (InMemory database, fake LLM)
+        |  SiteLoader reads it once
+        v
+SiteSnapshot --> SiteExporter --> SiteRenderer --> SiteOutput
+                                                       |
+                                  _site/  (index.html, games/, data/,
+                                           assets/, .nojekyll)
+                                                       |
+                              upload-pages-artifact --> GitHub Pages
+
+In-app path: advanced, from /admin/site
+
+owner's database (prompts, replies, reasoning, costs)
+        |  SiteLoader, through the same ArenaApiClient
+        v
+SiteExporter --> ExportDirectory --> GitSitePublisher --> one branch
+\end{verbatim}
+
+The archive holds only the moves and the figures of finished rated games. The archive record carries no prompts, no replies
+and no reasoning (\repopath{GameRecord.cs}: ``Prompts and raw replies stay in the owner's database''). The in-app path does
+not have that limit, which is why the two paths have different public-data boundaries (below).
+
+\subsection{Static rendering}
+
+\finding{Every public page is produced by the same Razor components that the app uses, rendered once to HTML with no circuit
+and no script, and all pages of one export show one data snapshot.}
+
+The steps of one export, in the order \repopath{SiteExporter.ExportAsync} runs them:
+
+\begin{enumerate}[leftmargin=*]
+\item The target folder is refused unless it is empty or holds only the export marker \texttt{.arena-site-export}. The
+      marker is what allows the export to replace a folder it made earlier, and nothing else is ever deleted.
+\item \repopath{SiteLoader} reads the leaderboard, the rating matrix, the results breakdown, the rating history of every model
+      that gets a chart colour, the tournaments and their boards, all games (in pages of 200), and then the usage of each
+      finished game, one request at a time. The result is one \repopath{SiteSnapshot} with one \texttt{TakenAt}.
+\item \repopath{SiteRenderer} wraps one \texttt{HtmlRenderer} for the whole export. Each call runs on the renderer's dispatcher,
+      as the renderer requires, and resolves its services from one scope created for the export.
+\item \repopath{SiteOutput} writes each page with the document type prepended, then the JSON files under \texttt{data/},
+      the three stylesheets and the favicon under \texttt{assets/}, and an empty \texttt{.nojekyll}, which stops GitHub Pages
+      from running Jekyll over the folder.
+\end{enumerate}
+
+\paragraph{Same components, static variants.} The site pages (\repopath{SiteResultsPage}, \repopath{SiteHeadToHeadPage},
+\repopath{SiteGamesPage}, \repopath{SiteGamePage}, \repopath{SiteTournamentPage}, \repopath{SiteAboutPage}) reuse the view
+models and helpers of the interactive pages: \repopath{ResultsModel} for the figures, the SVG charts of
+\repopath{Components/Charts/}, and the shared figure formatting. Where an interactive component is built from controls, the
+site has a static variant without them. The interactive move table selects a move with \texttt{@onclick} buttons
+(\repopath{Components/Shared/Game/MoveTable.razor}); the site renders \repopath{SiteMoveTable}, the same table with no buttons,
+because a static page cannot select a move. The interactive engine log has filter buttons with \texttt{@onclick}
+(\repopath{Components/Shared/Game/EngineLog.razor}); \repopath{SiteEngineLog} renders the entries with no filters, and says so
+in its own header comment. The static variants are the reason no event handler attribute reaches the output.
+
+\paragraph{One snapshot.} Every page carries the snapshot time and the rated game count, and \texttt{data/snapshot.json} holds
+the same two values. A page therefore never shows a ranking that another page of the same export does not show.
+
+\subsection{Public-data boundaries}
+
+What a reader of the public site can see depends on the path that produced it.
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+Data & CI path (archive, public URL) & In-app path (owner's database) \\
+\midrule
+Moves and result & Yes, from the archive records & Yes \\
+Per-move figures & Latency, tokens, attempts and move quality, as archived & The same figures, read from the database \\
+Prompts, raw replies, reasoning & Never: the record has no such field & On the game pages of the newest \texttt{Arena:Site:FullLogGames} games (default 300), from \texttt{GetAttemptsAsync} \\
+Cost & Estimated AI credits and a dollar figure, priced by the API from the archived token counts (\repopath{docs/COST.md}, basis \texttt{estimated}) & Estimated AI credits and dollars, from the database \\
+Undecided games (result \texttt{*}) & Not listed, no page, no PGN, no usage & Not listed, no page, no PGN, no usage \\
+Games' PGN & Yes, \texttt{games/<id>/game.pgn} & Yes, when the API has one (409 means none) \\
+\bottomrule
+\end{tabularx}
+
+The undecided rule is enforced in \repopath{SiteGames.Finished}, which keeps only games whose state is finished and whose result
+is not \texttt{*}. A test pins that such a game is never asked for a PGN, page or usage
+(\nolinkurl{SiteExportRefusalTests.Games_that_finished_undecided_are_never_asked_for_a_pgn_a_page_or_a_usage}).
+Cost is listed beside each game (\nolinkurl{SiteExportTests.The_games_list_shows_the_estimated_cost_of_each_game}), so
+cost is public on both paths, labelled as an estimate on the games list and the About page.
+
+\subsection{No-script guarantee}
+
+\finding{No exported page contains a script element or refers to Blazor, and the export writes no JavaScript file.}
+
+The guarantee has three parts, and each one is checked separately.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Markup.} The static variants above emit no event handler and no interactive control that needs one.
+      \nolinkurl{SiteExportTests.No_page_has_a_script_or_a_blazor_reference} asserts, for every page of the export, that
+      the HTML has no \texttt{<script} and no occurrence of ``blazor'' (case-insensitive).
+\item \textbf{Assets.} \repopath{SiteExporter} copies a fixed list of three files: two stylesheets (\texttt{app.css} and
+      \texttt{Chess.Web.styles.css}) and \texttt{favicon.png}. The list is code, so no script file can be copied by accident.
+      A missing asset fails the export rather than producing an unstyled page.
+\item \textbf{Build.} The \texttt{Check the export} step of \repopath{publish-site.yml} runs
+      \texttt{grep -rl '<script' \_site --include='*.html'} and fails the job on a match, then checks that \texttt{index.html}
+      is not empty and that the whole folder is below the Pages size limit.
+\end{enumerate}
+
+The build check reads only \texttt{*.html}. No other file type is produced by the export except the fixed asset list and the
+JSON data, so a change to that list is a change to the guarantee and needs the same review as the no-script test.
+
+\subsection{GitHub Pages deployment}
+
+\finding{Only the \texttt{publish-site} workflow serves the public URL. It builds from the archive, tests before it exports,
+and gives only its deploy job the permission to write to Pages.}
+
+\repopath{publish-site.yml} runs on a push to \texttt{main} that changes \texttt{results/}, the site and archive code, the
+shared packages or the workflow itself, and on \texttt{workflow\_dispatch}. The workflow-level permissions are empty. The
+concurrency group \texttt{pages} does not cancel a running deployment.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{build} (permission \texttt{contents: read}): builds the API and the web project with \texttt{-warnaserror}, runs
+      the \texttt{Chess.Web.Tests} site tests and the \texttt{Chess.Api.Tests} results tests, and starts the API on the
+      fake profile with an in-memory database and the archive folder as its import folder. It polls
+      \texttt{/api/results/archive/status} for \texttt{"state":"done"} (at most 900 polls, 2 s apart). A game file with no
+      rating history fails the job. The site is exported with \texttt{Arena\_\_Site\_\_ExportOnceTo} set to \texttt{\_site}.
+      The public address is \texttt{https://<owner>.github.io/<repo>/}, or the root when the repository is
+      \texttt{<owner>.github.io}.
+\item \textbf{deploy} (needs \texttt{build}; \texttt{pages: write} and \texttt{id-token: write}, environment
+      \texttt{github-pages}): deploys the uploaded artifact with \texttt{actions/deploy-pages}.
+\end{enumerate}
+
+The size limit is 966,367,641 bytes, 90\% of the 1 GiB limit of a Pages site, so the job fails before the deployment would.
+\repopath{deploy-pages.yml} is a separate check that the one-page description in \repopath{docs/index.html} still assembles.
+It deploys nothing.
+
+The export is started by \texttt{Arena:Site:ExportOnceTo} (\repopath{SiteExportOnceService.cs}). It runs once when the app has
+started, sets the exit code to 1 when the export fails, and stops the app. Without that key the service does nothing. The
+repository's Pages source must be set to GitHub Actions once by hand; until it is, the deploy job fails.
+
+\subsection{Branch publisher (advanced)}
+
+\finding{The in-app publisher force-pushes one orphan commit to one branch, and refuses every branch it must not overwrite.
+It never works in the owner's working tree.}
+
+\paragraph{Gating.} \repopath{SiteExportCoordinator} runs one export or publish at a time (a semaphore), shared by the admin
+page and auto-publish. Before it exports, it checks the export folder with \repopath{SiteFolders.ExportProblem}: the folder
+may not be the repository the app runs from, a folder above it or a folder inside it, and may not be nested with the work
+folder. A folder with the marker is deleted and recreated. A folder with other content is refused and left as it was.
+
+\paragraph{Publish.} \texttt{PublishAsync} exports afresh. A failed export, or one that wrote no pages, is reported and nothing
+is published. Otherwise \repopath{GitSitePublisher} runs these checks, in this order, and any failure is returned as a
+refusal with a detail, never thrown:
+
+\begin{enumerate}[leftmargin=*]
+\item The export holds \texttt{index.html}.
+\item The branch is a plain name and is not \texttt{main}, \texttt{master} or \texttt{HEAD} (compared without case). The
+      default is \texttt{gh-pages}.
+\item The remote is \texttt{Arena:Site:Remote}, or the \texttt{origin} of the repository. It may not start with \texttt{-}.
+\item The work folder (\texttt{Arena:Site:WorkDir}) is not the app's repository, nor above or inside it, and is not nested
+      with the export folder.
+\item \texttt{git ls-remote --symref} reads the remote's default branch and the branch's tip. A read failure is a refusal.
+\item A branch that is the remote's default branch is refused, whatever its name.
+\item The work folder is deleted only if it holds the publisher's marker (\texttt{.git/arena-site-publisher}). A non-empty
+      folder without it is refused. The publisher never deletes a file it did not create.
+\item \texttt{git init}, \texttt{HEAD} is named for the branch, and the marker is written.
+\item If the branch has a tip, it is fetched to depth 1 and its last author e-mail must be the publisher's identity. A branch
+      whose tip another author made is not overwritten.
+\item The export is copied (the marker file is skipped), \texttt{.nojekyll} is written and everything is staged.
+\item The commit uses the publisher's identity, GPG signing is off, \texttt{--no-verify} is given and git's hook path points at
+      the publisher's own folder, so the owner's hooks do not run.
+\item The push uses \texttt{--force-with-lease} on the tip that was read, or \texttt{--force} when no tip was read (see the
+      known limits).
+\end{enumerate}
+
+Every git call runs with \texttt{GIT\_TERMINAL\_PROMPT=0}, so a push that needs a credential fails instead of waiting. Git's
+repository environment variables are removed, so a shell that exports them cannot redirect a command. Each call has a 2-minute
+timeout, after which its process tree is killed. Credentials in a remote URL are removed from the detail, the page and the log
+(\repopath{GitRemote.Redact}, \repopath{GitProcess.ScrubUserInfo}).
+
+\paragraph{Auto-publish.} \repopath{SiteAutoPublisher} is off when \texttt{Arena:Site:AutoPublishMinutes} is 0, the default. When it
+is on, a timer ticks at that interval. It reads the number of finished games from the API, and publishes only when the count
+differs from the count of the last successful publish. The count at start-up is the baseline, so a restart does not publish by
+itself. A failed publish is not counted, so the next tick tries again.
+
+\subsection{Game reports: generation}
+
+\finding{A report is built from stored figures and the PGN, and asks a model only for a short commentary. The move scores are
+read from the database; Stockfish is asked again only for the lines of the worst moves.}
+
+The reporter is its own process (\repopath{Chess.Reporter}). It references no project and holds no GitHub token. It looks at
+the broadcast every \texttt{Reporter:PollSeconds} (default 30). Its only effect is a comment on \texttt{Reporter:Issue}, made by
+the \texttt{gh} CLI that the owner is logged in to.
+
+\begin{verbatim}
+every PollSeconds:
+  1. ids = finished broadcast slots of schedules ending at or after Since
+  2. drop ids already decided in this process
+  3. for each id: GET game
+       not found / not finished       -> look again later
+       not decided, or before Since   -> done (never reported)
+       otherwise                      -> due
+  4. none due                         -> stop
+  5. marker set = games the issue's comments already report
+       (a failed read stops the tick here: nothing is posted)
+  6. for each due game, oldest finish first:
+       in marker set                  -> done
+       POST /api/games/{id}/report
+         not ready (analysis pending) -> look again later, not a failure
+         error                        -> failure, counted in memory
+       DryRun                         -> log it, done
+       gh issue comment               -> error: failure
+                                      -> done
+\end{verbatim}
+
+``Decided'' means state \texttt{finished}, result not \texttt{*} and termination not \texttt{interrupted}. \texttt{Since}
+defaults to the moment the reporter started, so starting it never posts the games played before.
+
+The API side is \repopath{GameReportService.BuildAsync}, behind \texttt{POST /api/games/\{id\}/report}. A POST, because it asks a
+model for commentary, so the resilience handler never retries it (the reporter sets no retry of its own either). The steps are:
+
+\begin{enumerate}[leftmargin=*]
+\item An unknown game is 404. A game with no finish time or with result \texttt{*} is 409 (not decided).
+\item When Stockfish is available and some move has no centipawn loss, and the game ended less than
+      \texttt{Arena:Reports:AnalysisWait} ago (default 10 minutes), the answer is 409 (analysis pending). The reporter
+      asks again later. After the wait, the report goes out with the moves that were scored, and says how many.
+\item \repopath{GameReportFacts.From} counts each side's figures from the stored moves and attempts. A move with a loss of at
+      least 50 cp is costly; the five largest, ties by ply, are the worst moves (\texttt{Arena:Reports:WorstMoves}).
+\item For each worst move, Stockfish is asked about the position before and after it, for
+      \texttt{Arena:Reports:LinePlies} plies (default 6). One failure stops the asking, and the rest of the moves keep the
+      figures they have. The report goes out without those lines.
+\item \repopath{ReportCommentator} asks the model named by \texttt{Arena:Reports:Model} (default \texttt{claude-sonnet-4-6}) for
+      80 to 140 words. It is given the figures and the PGN, and its instructions forbid lines or evaluations that are not in
+      them. The reply has a timeout (\texttt{CommentaryTimeout}, default 2 minutes). If the model is not configured, the gateway
+      is not ready, the reply is empty or the call fails, the report goes out without commentary, and the footer says why.
+\item \repopath{GameReportBuilder.Markdown} renders the report as a GitHub comment: a result line, a table of figures per side,
+      the commentary, the worst moves with the engine's choice, the engine's lines, the attempts, and a footer.
+\end{enumerate}
+
+\subsection{Idempotency: the marker and the issue as state}
+
+\finding{A game is posted at most once because the issue itself says which games it reports. The reporter has no state file,
+and a restart reads the same state the issue holds.}
+
+Each comment begins with a hidden line, \texttt{<!-- arena-report:<game id> -->}, followed by a newline and the report
+(\repopath{ReportMarker.For}). \repopath{GitHubIssue.ReportedGamesAsync} reads every comment body of the issue with
+\texttt{gh api --paginate}, and \repopath{ReportMarker.Parse} extracts the game ids from that text. A game with its marker in the
+issue is never posted again, whichever process or machine reads the issue.
+
+The in-memory set \texttt{done} stops the same process from asking again within a run. It is not the state. Three rules make the
+rest hold:
+
+\begin{itemize}[leftmargin=*]
+\item The marker set is read before any post in a tick. If the read fails, the tick posts nothing. A post is never made on a
+      guess about what the issue holds.
+\item A post that fails after the issue accepted the comment is retried later, and the next tick reads the marker set again
+      first, so the retry finds the comment and does not post it twice.
+\item The guarantee assumes one reporter per issue. Two reporters that read the markers before either posts can both post the
+      same game. Nothing in the code locks across processes.
+\end{itemize}
+
+\subsection{Cost and rating boundary}
+
+\finding{Cost is shown and never enters a rating. The rating code has no input for it, so the boundary is enforced by absence,
+not by a check that could be skipped.}
+
+\repopath{Chess.Rating} takes no cost input: a search of its sources for cost, USD and credit terms finds none. The ratings are
+computed from the games (\repopath{docs/RATING.md}). The archive keeps the token counts and the move figures, but no AI credits
+and no dollar figure (\repopath{GameRecord.cs}), so the archive cannot carry a cost into the rating. The site shows cost as an
+estimate, on the games list and the game pages. The game report shows a cost row for each side and a total, and its footer
+says ``Cost is shown beside the result and never enters the rating.'' No test in the code pins this boundary. It rests on
+\repopath{Chess.Rating} having no cost input, and a change that adds one would need to be reviewed against
+\repopath{docs/RATING.md}, section 8.
+
+\subsection{Failure behaviour}
+
+\finding{A failure leaves the public site and the issue as they were before, or reports the failure and tries again at the next
+tick. No failure path posts or publishes a partial result.}
+
+\begin{description}[leftmargin=*]
+\item[Export folder not empty, or with unknown content.] The export is refused before anything is written, and the folder is
+      left as it was.
+\item[A page of the export fails.] The export stops and names the game. Nothing is published: \texttt{PublishAsync} returns
+      the error as its detail.
+\item[Export writes no pages.] Refused. An empty site never replaces the public one.
+\item[Publish refused (remote unreadable, default branch, foreign tip, push lease lost).] Nothing on the remote changes. The
+      detail says why. The next auto-publish tick tries again.
+\item[Auto-publish fails.] Not counted as a publish; the next tick retries.
+\item[Archive file invalid at API start-up.] The import throws, the host stops, and the \texttt{publish-site} build fails. A
+      ranking is never published with a game left out.
+\item[Archive import not done within 30 minutes (CI).] The build job fails and prints the API log.
+\item[Reporter cannot reach the API.] The worker logs a warning and tries at the next tick.
+\item[Reporter cannot read the issue's markers.] The tick stops before any post.
+\item[Report not ready (analysis pending).] Not a failure. It is asked again at the next tick.
+\item[Report request or comment post fails.] Counted per game in memory. After \texttt{MaxAttempts} (default 5) the game is
+      given up in this process. A restart resets the count, so the game is tried again.
+\item[Commentary fails or is empty.] The report goes out without commentary, and the footer says why. This is final: the game
+      is not asked again.
+\item[Stockfish fails on a worst move.] The report goes out without engine lines, and the engine is not asked again for that
+      report.
+\end{description}
+
+\subsection{Known limits}
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{The lease is missing when the branch is new.} \repopath{GitSitePublisher} takes the tip from \texttt{ls-remote}
+      and pushes with \texttt{--force-with-lease} on it. When no tip was read, it pushes with \texttt{--force}. A branch that
+      another writer creates between the read and the push would be overwritten. The window is short, and the branch is
+      an export branch, but the code does not close it.
+\item \textbf{Auto-publish counts undecided games.} \repopath{ArenaSiteActivity} counts games in state \texttt{finished}, and
+      that includes games with result \texttt{*}, which the export leaves out. A cut-off game therefore triggers a publish. Every
+      publish has a new snapshot time, so its commit differs from the last one even when the games are the same.
+      The count is \texttt{GET /api/games} with \texttt{status=finished}, which filters on \texttt{FinishedAt} alone.
+\item \textbf{Reporter counters are not persistent.} The failure count is in memory. A game that fails every time is tried
+      again after each restart.
+\item \textbf{The reporter assumes one process per issue} (see the idempotency section).
+\end{enumerate}
+
+\subsection{Verification}
+
+The behaviour above is pinned by these tests. They need no network. The end-to-end publisher test pushes to a bare remote on
+disk.
+
+\begin{itemize}[leftmargin=*]
+\item \texttt{Chess.Web.Tests}, \nolinkurl{Site.Publishing.GitSitePublisherTests}: the branch is created with one commit; a second
+      publish replaces the content; \texttt{main} and the working tree are untouched; the default branch and a foreign tip are
+      never overwritten; credentials never show in the detail; a folder the publisher did not create is never deleted.
+\item \texttt{Chess.Web.Tests}, \nolinkurl{Site.Publishing.SiteAutoPublisherTests} and \nolinkurl{SiteExportCoordinatorTests}: a failed
+      publish is retried; export folders are never the repository, above it or nested with the work folder.
+\item \texttt{Chess.Web.Tests}, \nolinkurl{Site.SiteExportTests}: no page has a script or refers to Blazor; every link resolves; the
+      games list shows the cost of each game.
+\item \texttt{Chess.Reporter.Tests}, \nolinkurl{ReportPosterTests}: a game is posted once with its marker; a game the issue already
+      reports is not posted again; a game played before the start is left out; a post that fails is retried and then given up.
+\item \texttt{Chess.Api.Tests}, \nolinkurl{Reports.GameReportTests}: a game without a result has no report; an unknown game is 404;
+      the model is not asked while Stockfish has not scored the moves; a model that cannot answer leaves the report without
+      commentary.
+\end{itemize}
+
+The CI jobs that run these are \texttt{build and test}, and the \texttt{publish-site} build job, which runs the site and
+archive tests before it exports anything.
