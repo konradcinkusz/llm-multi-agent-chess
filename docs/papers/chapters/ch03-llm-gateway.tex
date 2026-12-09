@@ -1,4 +1,475 @@
+% Long identifiers set in monospace have no break points. \emergencystretch, scoped to this chapter, lets the
+% lines around them stretch instead of running into the margin.
+\begingroup
+\emergencystretch=3em
+
 \section{LLM gateway and players}
 \label{chap:llm-gateway}
 
-This chapter is maintained on the LLM-gateway documentation branch.
+\finding{The gateway is the only path from the arena to a language model.} Everything above it works
+with a small contract in \repopath{Chess.Llm}: an \repopath{ILlmGateway} that reports a state, lists models and opens
+conversations, and an \repopath{ILlmConversation} that sends one prompt and returns one \repopath{LlmReply}. Everything
+below it is the GitHub Copilot SDK, which is confined to one project. This chapter describes that boundary: how the SDK
+is isolated, what the gateway promises and how it degrades when the runtime is missing, how a conversation maps onto SDK
+sessions, how the player that uses the gateway handles illegal replies, how tokens, reasoning and cost are captured, and
+which settings and invariants govern all of it.
+
+The chapter is derived from the code in \repopath{src/Chess.Llm}, its tests in \repopath{tests/Chess.Llm.Tests}, and
+the consumers in \repopath{src/Chess.Api}. Where a behaviour rests on a live run that has not happened, it is listed in
+Section~\ref{sec:llm-open} and not stated as verified.
+
+\subsection{Sources and consumers}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.42\linewidth} X}
+\toprule
+Component & Responsibility \\
+\midrule
+\repopath{LlmContracts.cs} & The public contract: interfaces, records, states, \repopath{LlmUnavailableException}. \\
+\repopath{CopilotLlmGateway.cs} & The SDK-backed gateway: runtime start, sign-in, model listing, sessions, replies, usage. \\
+\repopath{CopilotSessionSettings.cs} & Builds the SDK \repopath{SessionConfig} for a Copilot model or a custom provider. \\
+\repopath{FakeLlmGateway.cs} & Deterministic offline gateway for the fake profile, the E2E journeys and the tests. \\
+\repopath{UsageTally.cs}, \repopath{ReplyReasoning.cs} & Per-reply sums of usage events; choice of the readable reasoning. \\
+\repopath{TokenPriceMapping.cs}, \repopath{CustomModelPricing.cs} & Price units converted to AI credits, for Copilot and custom models. \\
+\repopath{CopilotClientHostedService.cs}, \repopath{LlmServiceCollectionExtensions.cs} & Background start and stop; provider selection; registration. \\
+\repopath{LlmGatewayHealthCheck.cs} & The \repopath{copilot} health check: gateway state as a health verdict. \\
+\repopath{ArenaOptions.cs}, \repopath{CopilotOptions.cs} & Configuration sections \repopath{Arena} and \repopath{Copilot}, and the startup validator. \\
+\repopath{RuntimeCustomModels.cs}, \repopath{SessionCleanup.cs} & In-memory custom models (Anthropic keys); best-effort deletion of sessions. \\
+\bottomrule
+\end{tabularx}
+\caption{The files of the gateway and what each one owns.}
+\end{table}
+
+The consumers are the code that calls the contract. \repopath{ChessPlayerFactory} opens conversations for a side and
+refuses when the gateway is not ready. \repopath{LlmChessPlayer} asks for replies and decides legality.
+\repopath{ModelCatalog} lists models for the user interface and \repopath{StatusReporter} publishes the gateway state.
+\repopath{ReportCommentator} asks for a commentary on a finished game. \repopath{AnthropicService} does not call the
+gateway; it replaces the in-memory custom models when an Anthropic key is saved, refreshed or removed.
+
+\subsection{Layering and SDK isolation}
+
+{\footnotesize\begin{verbatim}
+ Chess.Web, Chess.Reporter       no project reference to Chess.Llm
+        |
+        |  HTTP (typed client in Chess.Web; gh CLI in Chess.Reporter)
+        v
+ Chess.Api        Players, Catalog, Reports, Anthropic, Games, Usage
+        |
+        |  project reference
+        v
+ Chess.Llm        ILlmGateway, ILlmConversation, LlmReply, ...   <- public contract
+        |
+        |  package reference, and only here
+        v
+ GitHub.Copilot.SDK 1.0.34   starts a Copilot CLI runtime (bundled, a path, or a URL)
+\end{verbatim}}
+
+The isolation rule is that no GitHub Copilot SDK type leaves \repopath{Chess.Llm}. It is enforced by three independent
+mechanisms, each of which fails on its own:
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Package.} Only \repopath{src/Chess.Llm/Chess.Llm.csproj} references \repopath{GitHub.Copilot.SDK}. The version
+is pinned once, in \repopath{Directory.Packages.props}. A CI step in \repopath{.github/workflows/ci.yml} fails the build
+when any other project file names the package.
+\item \textbf{Public surface.} \repopath{PublicSurfaceTests} reflects over every exported type of \repopath{Chess.Llm}. It
+fails when a base type, an interface, a public or protected field, property, event, constructor parameter, method parameter
+or return type is an SDK type, including inside a generic argument or an array element. A second test checks that the
+detector flags SDK types, so the first test cannot pass vacuously.
+\item \textbf{Internal use.} SDK types appear only in internal or private members. \repopath{CopilotSessionSettings} is
+internal and builds the SDK \repopath{SessionConfig}. \repopath{CopilotConversation} is a private nested class that holds
+the SDK \repopath{CopilotSession}. The gateway's \repopath{CopilotClient} is a private field.
+\end{enumerate}
+
+The contract is made only of plain types: strings, \repopath{TimeSpan}, records and enums. The Copilot gateway's public
+constructor takes the project's own option classes and \repopath{ILogger}, so a caller cannot reach the SDK through it.
+
+\subsection{The contract}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.40\linewidth} X}
+\toprule
+Member & Behaviour \\
+\midrule
+\repopath{ILlmGateway.Status} & The current \repopath{LlmGatewayStatus}: a \repopath{State} and a \repopath{Detail} text. Never throws. \\
+\repopath{ListModelsAsync} & Copilot models plus the active custom models. The Copilot gateway throws \repopath{LlmUnavailableException} unless it is \repopath{Ready}. \\
+\repopath{StartConversationAsync} & Opens one conversation for a model id, with a system prompt, a reply timeout and an optional reasoning effort. \\
+\repopath{ILlmConversation.AskAsync} & One prompt, one \repopath{LlmReply}, within the conversation's timeout. \\
+\repopath{ILlmConversation.DisposeAsync} & Ends the conversation and deletes its SDK session. \\
+\bottomrule
+\end{tabularx}
+\caption{The members of the gateway contract.}
+\end{table}
+
+\repopath{LlmConversationOptions} carries the model id, the system prompt, the timeout and the reasoning effort.
+\repopath{LlmReply} carries the text, the latency, the input and output tokens, and the optional fields
+\repopath{Reasoning}, \repopath{ReasoningTokens}, \repopath{CachedInputTokens} and \repopath{AiCredits}. A null field means
+that the runtime did not report the figure. It never means zero. \repopath{LlmTokenPrices} states a model's prices in AI
+credits per batch of \repopath{BatchSize} tokens, for input, output and cached input.
+
+\subsection{Gateway states and startup}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.22\linewidth} X}
+\toprule
+State & Meaning and where it is set \\
+\midrule
+\repopath{Unavailable} & The initial state, with the detail ``Copilot runtime not started''. Also the state while the runtime starts (``Copilot runtime is starting''), and the state after a start that failed for any other reason. \\
+\repopath{NotAuthenticated} & The runtime answered, but the user is not signed in. The detail is the runtime's status message. \\
+\repopath{Ready} & Signed in and models listed. The detail names the login and the number of models. \\
+\repopath{Fake} & The \repopath{FakeLlmGateway} is in use. There is no runtime. \\
+\bottomrule
+\end{tabularx}
+\caption{The four gateway states. Only \repopath{Ready} and \repopath{Fake} can serve a game.}
+\end{table}
+
+\repopath{LlmServiceCollectionExtensions.AddLlmGateway} selects the gateway from \repopath{Llm:Provider}. The value
+\repopath{Copilot} is the default and \repopath{Fake} selects the offline gateway. Any other value stops the host at
+startup. The same method registers the \repopath{copilot} health check, binds and validates \repopath{Arena}, and
+registers \repopath{RuntimeCustomModels}.
+
+The Copilot start is a fixed sequence in \repopath{CopilotLlmGateway.StartAsync}. Each step either advances the state or
+ends in a named failure:
+
+\begin{enumerate}[leftmargin=*]
+\item The hosted service runs \repopath{StartAsync} on a background task, so the API listens while the runtime is still
+starting. A runtime that hangs does not hold the host.
+\item The start is serialised by a semaphore. A second call returns at once when a client already exists.
+\item The start is bounded by \repopath{Copilot:StartupTimeout} (30 seconds), linked to the host's stopping token.
+\item A client is created with the connection and the token from configuration, and started.
+\item \repopath{GetAuthStatusAsync} is called. When the user is not authenticated, the state becomes \repopath{NotAuthenticated}
+with the runtime's message, and the client is disposed.
+\item \repopath{ListModelsAsync} is called. Each model's billing is logged at debug level. The Copilot model ids are recorded,
+so that a custom model may not reuse one of them. The state becomes \repopath{Ready}.
+\item Any exception becomes \repopath{Unavailable}, with the exception type and message in the detail. The client is disposed.
+\end{enumerate}
+
+A runtime failure never throws out of the start. Its outcome is recorded in \repopath{Status}, the only place it is read. The connection is chosen in this
+order: \repopath{Copilot:CliUrl} (an already running runtime), then \repopath{Copilot:CliPath} (a Copilot CLI executable),
+then the runtime bundled with the SDK. When \repopath{Copilot:GitHubToken} is set it replaces the logged-in user.
+
+Stopping cancels a start that is still running, waits for it within the host's shutdown budget, and then stops the
+runtime. A host that is stopped twice stops the runtime once. \repopath{StopAsync} is safe to call when the runtime never
+started.
+
+\subsection{Authentication and degradation}
+
+Sign-in is checked once, at start. A user who signs out after the start keeps the state \repopath{Ready}. The next model
+listing then fails in the SDK, which the gateway maps to \repopath{LlmUnavailableException}, and the state is not changed.
+Degradation is therefore a function of the state, and the state is only updated by a start.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.16\linewidth} X X X X}
+\toprule
+State & Health \repopath{copilot} & Model list & New LLM player & Other consumers \\
+\midrule
+\repopath{Ready} & Healthy & Copilot and custom models & Created & Commentary runs \\
+\repopath{Fake} & Healthy & \repopath{fake-a}, \repopath{fake-b} and custom models & Created & Commentary runs \\
+\repopath{NotAuthenticated} & Degraded & Random only, with a warning & Refused & No commentary, with the detail \\
+\repopath{Unavailable} & Degraded & Random only, with a warning & Refused & No commentary, with the detail \\
+\bottomrule
+\end{tabularx}
+\caption{What each state means for the rest of the application.}
+\end{table}
+
+The health check maps \repopath{Ready} and \repopath{Fake} to Healthy, and every other state to Degraded. It is never
+Unhealthy: a missing login or a missing runtime leaves the rest of the application running without a model (principle P8).
+\repopath{StatusReporter} publishes the state name and detail as the \repopath{Copilot} field of \repopath{/api/status}. That
+field is the state, not the health verdict, so the Play page can tell a working login from a missing one.
+\repopath{ModelCatalog} does not cache a listing that failed, so the next request asks the gateway again.
+
+\subsection{Model listing and custom models}
+
+For a Copilot model, \repopath{ListModelsAsync} produces a \repopath{LlmModelInfo} with these values:
+
+\begin{itemize}[leftmargin=*]
+\item \repopath{PremiumMultiplier}: the billing multiplier, which is null for token-billed models.
+\item \repopath{Enabled}: false when the model's policy state is the wire value \repopath{disabled}. Such a model is listed.
+\item \repopath{Pricing}: the token prices, converted by \repopath{TokenPriceMapping} (see the cost section).
+\item \repopath{ReasoningEfforts} and \repopath{DefaultReasoningEffort}, as the model lists them. A model that lists none has null for both.
+\end{itemize}
+
+A second call, \repopath{models.listTokenPriceUnits}, states the unit in which each model's prices are quoted. If that call
+fails, the models are still listed, without prices, and a warning is logged. The gateway state does not change.
+
+Custom models come from two sources: \repopath{Arena:CustomModels} and \repopath{RuntimeCustomModels}, which holds the
+models of an Anthropic key. Both are merged in \repopath{ActiveCustomModels}, the first occurrence of an id winning. A custom
+id that equals a Copilot model id is not listed, and an error naming it is logged once. The comparison is ordinal, and the
+custom entry is the one dropped, so the Copilot model keeps its id. The same merge decides which model a conversation is
+started for.
+
+\repopath{ModelCatalog} caches the listing for \repopath{Catalog:ModelCacheTtl} (60 seconds by default). The cache is
+cleared when the Anthropic models change.
+
+\subsubsection*{Startup validation of custom models}
+
+\repopath{ArenaOptionsValidator} runs when the host starts, so that a bad entry stops startup with a message naming it.
+Its rules are:
+
+\begin{itemize}[leftmargin=*]
+\item \repopath{Cost:UsdPerAiCredit} is a finite number greater than zero.
+\item \repopath{Id} is required. It may not contain \repopath{@} (which separates the reasoning effort), \repopath{\textasciitilde{}}
+(which separates the prompt style), or whitespace. Ids are unique, ignoring case.
+\item \repopath{ProviderType} is \repopath{anthropic}, \repopath{openai} or \repopath{azure}.
+\item \repopath{BaseUrl} is an absolute http or https URL. For \repopath{anthropic} it is required.
+\item \repopath{Model} is required. \repopath{WireApi} is required for every type except \repopath{anthropic}.
+\item A price is set as a pair, input and output together, or not at all. A set price is a finite number of zero or more.
+\end{itemize}
+
+The messages never quote a base URL or a key. The check is at startup only; a Copilot id clash is found later, when the
+runtime has listed its models.
+
+\subsection{Conversations and SDK sessions}
+
+\repopath{CopilotSessionSettings} builds the session configuration. Every session is configured the same way, except for
+the model and the provider:
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.30\linewidth} X}
+\toprule
+Setting & Value and reason \\
+\midrule
+\repopath{Model} & The Copilot model id. For a custom model, the provider's own model name, since a session without one answers 404. \\
+\repopath{Provider} & Custom models only: type, telemetry name, base URL, API key and wire model. \repopath{WireApi} is not sent for \repopath{anthropic}, which has no wire format of its own. \\
+\repopath{ReasoningEffort} & The effort of the variant, or null for the model's default. \\
+\repopath{SystemMessage} & Mode \repopath{Replace} with the style's system prompt, so the runtime's own system message is dropped. \\
+\repopath{AvailableTools} & An empty list. \\
+\repopath{OnPermissionRequest} & Rejects every request, with the feedback ``Chess arena: this session has no tools.'' This is the second guard. \\
+\repopath{Streaming} & Off. The reply is taken whole. \\
+\repopath{InfiniteSessions} & Disabled. Nothing resumes a conversation, so no workspace is kept for it. \\
+\bottomrule
+\end{tabularx}
+\caption{The SDK session configuration of every conversation.}
+\end{table}
+
+\repopath{StartConversationAsync} resolves the model against the active custom models first, then opens the session under
+\repopath{Copilot:SessionStartTimeout} (30 seconds). A session that does not open in time raises a
+\repopath{TimeoutException} that names the model. A cancellation from the caller is not turned into a timeout.
+
+\repopath{AskAsync} takes one reply in this order:
+
+\begin{enumerate}[leftmargin=*]
+\item A trace activity is started, tagged with the model id and, after the reply, the input and output token counts.
+\item The usage and reasoning collected for the previous reply are cleared. Replies on one conversation are serialised by
+the caller, so there is one reply in flight at a time.
+\item The reply is sent with \repopath{SendAndWaitAsync} under a linked token that carries the conversation's timeout. The
+move timeout is \repopath{Arena:MoveTimeoutSeconds} (180 seconds by default).
+\item If the timeout fired and the caller did not cancel, the in-flight reply is aborted, with a five second limit, and a
+\repopath{TimeoutException} is raised. If the caller cancelled, the reply is aborted and the cancellation is re-thrown.
+\item A reply with no final assistant message raises \repopath{InvalidOperationException}.
+\item The usage and reasoning are read, and the \repopath{LlmReply} is returned with the measured latency.
+\end{enumerate}
+
+Disposing a conversation unsubscribes the usage and reasoning handlers, disposes the session, and then deletes the session
+through the client with a five second limit. Disposing an SDK session only releases it in memory, and its state stays on
+disk until it is deleted. A failed or hung delete is logged as a warning and never reaches the game.
+
+The two player styles use the conversation differently. The classic style opens one conversation when the player is
+created and keeps it for the whole game. The board, think and strategy styles open a conversation for each move in
+\repopath{ChooseMoveAsync}, use it for every attempt of that move, including the corrective follow-ups, and dispose of it
+when the move ends. Each conversation therefore belongs to one side of one game, or to one move.
+
+\subsection{The fake gateway}
+
+\repopath{FakeLlmGateway} is the deterministic stand-in. Its status is \repopath{Fake}, and it is selected by
+\repopath{Llm:Provider=Fake}. The fake profile of the AppHost uses it, and the continuous-integration and E2E journeys run on it.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{Models.} \repopath{fake-a} and \repopath{fake-b}, each listing the efforts \repopath{low}, \repopath{medium} and
+\repopath{high}, with \repopath{medium} as default. An effort the fake does not offer raises \repopath{ArgumentException}. Configured
+custom models are listed and served by the same path. A custom model that declares efforts is listed with them, but the fake refuses an effort for any model other
+than \repopath{fake-a} and \repopath{fake-b}. A custom id equal to \repopath{fake-a} or
+\repopath{fake-b} is refused at construction.
+\item \textbf{Replies.} The reply is a legal move chosen by a seeded random number generator from the prompt's
+\repopath{Legal moves:} line. A prompt without that line, or with an empty list, raises an exception, which the player records as an error attempt.
+\item \textbf{Scripts.} \repopath{Script} queues replies for a model. They are returned first, oldest first, and are not checked
+against the prompt. The tests use them to produce illegal replies and forfeits.
+\item \textbf{Formats.} A system prompt containing \repopath{Move:} gets an analysis, a plan and the move line. One that also
+contains \repopath{Strategy:} gets five lines. Any other prompt gets the bare move.
+\item \textbf{Usage.} The input is the prompt and the output is the reply plus the reasoning, each approximated at four
+characters per token. The reasoning is a fixed sentence naming the move. Latency is the configured delay, not a measured one.
+\item \textbf{Prices.} Both fake models are priced at 1.0 input and 4.0 output AI credits per 1,000,000 tokens. Every fake
+reply reports its credits, so a fake game is costed on the reported basis.
+\end{itemize}
+
+The fake does not model authentication, the runtime start, the timeouts, or SDK exceptions. Those paths are covered by the
+Copilot gateway's tests (\repopath{CopilotRuntimeLifecycleTests}, \repopath{CopilotLlmGatewayTests}) and not by any live run.
+
+\subsection{Illegal replies, timeouts and forfeits}
+
+The gateway returns text. It is the player, \repopath{LlmChessPlayer}, that decides whether the text is a legal move. This
+separation keeps the gateway ignorant of chess. For one attempt the player:
+
+\begin{enumerate}[leftmargin=*]
+\item Asks the conversation for a reply to the current prompt.
+\item Takes the move text from the reply, through the style's \repopath{MoveText}. For think and strategy this is the text after
+the last \repopath{Move:} line, and for the other styles the whole reply.
+\item Resolves the text against the board with \repopath{MoveNotation.TryResolve}. A legal move is recorded with its SAN.
+\item Otherwise classifies the rejection with \repopath{RejectionClassifier}. The kinds are \repopath{unparseable},
+\repopath{illegal} and \repopath{ambiguous}.
+\item Records the attempt with its prompt, raw reply, SAN, legality, latency, tokens, reasoning, cached tokens, credits and
+rejection kind.
+\end{enumerate}
+
+An exception from the gateway is also an attempt. A \repopath{TimeoutException} is recorded with the kind \repopath{timeout}, and
+every other exception with the kind \repopath{error}, so the game can go on or forfeit. A cancellation from the caller is not
+recorded: it is re-thrown.
+
+The attempts of one move are bounded by \repopath{Arena:MaxAttemptsPerMove} (3 by default). After a rejected attempt the
+player sends a corrective follow-up, naming the rejected move and the legal SAN moves. The follow-up goes into the same
+conversation for classic, and into the same move conversation for the per-move styles. When the last attempt fails, the
+side forfeits. There is no fallback move.
+
+Two rules decide what the end of a move means, and they differ on purpose:
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{The model forfeits} when its replies were given and rejected, or timed out. A forfeit is rated.
+\item \textbf{The game is aborted} when every attempt ended with the kind \repopath{error}. \repopath{GameRun.IsGatewayFailure} then
+raises \repopath{TechnicalGameFailureException}, the attempts are kept for the log, and the game is closed as aborted, not
+rated. A model that timed out on every attempt has not failed the gateway, so it forfeits.
+\end{itemize}
+
+A conversation that cannot be opened at all differs again. For the classic style the factory opens it when the game's players
+are created. For the per-move styles the open happens inside \repopath{ChooseMoveAsync}, before the first attempt. Its exception is
+not an attempt, so it is not recorded as one. It leaves the move, and \repopath{GameRunner} closes the game as aborted, not
+rated, through its catch-all. This is the current behaviour, and it is listed in Section~\ref{sec:llm-open}.
+
+\subsection{Tokens, reasoning and cost}
+
+The gateway captures the usage that the runtime reports for each reply. Usage arrives as events while the reply is in flight,
+and \repopath{UsageTally} sums them. Each field is summed only over the events that reported it:
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.26\linewidth} X X}
+\toprule
+Field of \repopath{LlmReply} & Source & Null when \\
+\midrule
+\repopath{InputTokens}, \repopath{OutputTokens} & The usage event's input and output counts & No event reported them. \\
+\repopath{ReasoningTokens} & The usage event's reasoning count & No event reported it. \\
+\repopath{CachedInputTokens} & The usage event's cache-read count & No event reported it. \\
+\repopath{AiCredits} & The total nano-AI units of each event, summed, divided by $10^{9}$ & No event carried usage data, or every such event reports the credits as unavailable. \\
+\bottomrule
+\end{tabularx}
+\caption{The usage fields of one reply.}
+\end{table}
+
+Three rules follow from the code and the SDK documentation. Reasoning tokens are a part of the output tokens, so they are not
+added again to the total. An event whose credits are unavailable adds no cost, because missing billing is not a zero charge.
+A partial credit figure is summed as reported, so a reply's credits can undercount when the runtime says so.
+
+The conversion from nano-AI units to AI credits assumes one AI unit equals one AI credit. The assumption is isolated in
+\repopath{UsageTally.NanoAiuPerAiCredit} and is documented in \repopath{docs/COST.md} as unverified. The owner's live run is
+the check.
+
+\repopath{ReplyReasoning.Choose} takes the reasoning from the final message when it is not blank. Otherwise it joins the
+reasoning blocks streamed during the reply, in order, with a blank line between them. Otherwise it returns null, which means
+that the model exposed no reasoning.
+
+Prices are converted by \repopath{TokenPriceMapping}. The runtime quotes each model's prices per batch of tokens, and the unit
+is given by the second call. AI credits are kept as they are. Nano-AI units are divided by $10^{9}$. Cached input uses
+\repopath{CacheReadPrice}, and falls back to the deprecated \repopath{CachePrice} only when that is absent. A price whose unit is
+unknown is not guessed. A model with no batch size, no unit, or no price has no \repopath{Pricing}.
+
+A custom model is priced by \repopath{CustomModelPricing}. Credits per million tokens win when a complete pair is given. A
+complete pair in US dollars is converted at \repopath{Arena:Cost:UsdPerAiCredit}, which is 0.01 by default. A model with no
+complete pair has no price, and its cost is shown as unknown.
+
+Cost is derived from these values downstream, and never inside the gateway. \repopath{GameCostCalculator} in \repopath{src/Chess.Api/Usage}
+uses the reported credits of a reply when they exist. Otherwise it estimates the reply from its token counts and the model's
+token prices, with cached input at its own price. Each side is labelled \repopath{reported}, \repopath{estimated}, \repopath{partial} or
+\repopath{unknown}. Cost is never an input to the rating (RATING.md section 8), and the rating project takes no cost input.
+
+\subsection{Authentication and secrets}
+
+The Copilot runtime authenticates with the user logged into the CLI, or with \repopath{Copilot:GitHubToken}. In the AppHost the
+token is a secret parameter named \repopath{copilot-github-token}. \repopath{CopilotOptions} documents that no value in it is ever
+logged. The gateway's log calls name models, counts and exception messages, and no option value.
+
+A custom model's key is a secret parameter named \repopath{custom-model-<id>-key}, read from user secrets by the AppHost and forwarded
+to the API. \repopath{CustomModelSettings} refuses an \repopath{ApiKey} given as a plain value, and names the parameter to use instead,
+never the value. \repopath{CustomModelOptions.ToString} leaves the key out, and the validator's messages never quote a key or a base URL.
+
+The Anthropic key is a different path. \repopath{AnthropicService} checks a key against Anthropic before saving it. The key is then
+saved by \repopath{AnthropicKeyStore} to a file in the local application data folder, protected with ASP.NET Data Protection, and a
+rules and are held by \repopath{RuntimeCustomModels} in memory only.
+
+\subsection{Configuration}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.34\linewidth} >{\raggedright\arraybackslash}p{0.2\linewidth} X}
+\toprule
+Key & Default & Meaning \\
+\midrule
+\repopath{Llm:Provider} & \repopath{Copilot} & \repopath{Copilot} or \repopath{Fake}. Any other value stops the host. \\
+\repopath{Llm:Seed} & 1 & Seed of the fake's random choice of moves. \\
+\repopath{Llm:FakeLatencyMs} & 0 & Delay before every fake reply. \\
+\repopath{Copilot:CliPath} & bundled & Copilot CLI executable. No command-line arguments are passed. \\
+\repopath{Copilot:CliUrl} & unset & A running runtime, by port, host and port, or URL. Takes precedence over \repopath{CliPath}. \\
+\repopath{Copilot:GitHubToken} & unset & Replaces the logged-in user. Secret. \\
+\repopath{Copilot:StartupTimeout} & 30 s & Start, sign-in check and listing together. \\
+\repopath{Copilot:SessionStartTimeout} & 30 s & Opening one session. \\
+\repopath{Arena:CustomModels:N} & empty & One custom model: \repopath{Id}, \repopath{DisplayName}, \repopath{ProviderType}, \repopath{BaseUrl}, \repopath{Model}, \repopath{WireApi}, \repopath{ApiKey} (secret), and the optional price pairs. Checked at startup. \\
+\repopath{Arena:Cost:UsdPerAiCredit} & 0.01 & Dollar value of one AI credit. \\
+\repopath{Arena:MaxAttemptsPerMove} & 3 & Attempts for one move before the side forfeits (API). \\
+\repopath{Arena:MoveTimeoutSeconds} & 180 & Timeout of one reply (API). \\
+\repopath{Catalog:ModelCacheTtl} & 60 s & Lifetime of the model listing cache (API). \\
+\bottomrule
+\end{tabularx}
+\caption{Configuration of the gateway, and the API settings that govern its use.}
+\end{table}
+
+\subsection{Invariants}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.07\linewidth} X >{\raggedright\arraybackslash}p{0.38\linewidth}}
+\toprule
+ID & Invariant & Enforced by \\
+\midrule
+G1 & No SDK type leaves \repopath{Chess.Llm}. & Project reference, CI step, \repopath{PublicSurfaceTests}. \\
+G2 & The host never fails because of the runtime. Its start is background and its failures are states. & \repopath{CopilotClientHostedService}; \repopath{CopilotRuntimeLifecycleTests}. \\
+G3 & Health is never Unhealthy. A missing login or runtime is Degraded. & \repopath{LlmGatewayHealthCheck}; \repopath{LlmGatewayHealthCheckTests}. \\
+G4 & A conversation has no tools, and every permission request is rejected. & \repopath{CopilotSessionSettings}; \repopath{CopilotSessionSettingsTests}. \\
+G5 & A session is deleted when its conversation ends, and a failed delete never reaches a game. & \repopath{CopilotLlmGateway} disposal; \repopath{CopilotRuntimeLifecycleTests}. \\
+G6 & There is no fallback move. A side without a legal reply forfeits, or the game is aborted on gateway failure, never rated. & \repopath{LlmChessPlayer}; \repopath{GameRun.IsGatewayFailure}. \\
+G7 & Unknown cost is never zero. A missing figure adds nothing, and an unknown price is not guessed. & \repopath{UsageTally}; \repopath{TokenPriceMapping}; \repopath{UsageTallyTests}; \repopath{TokenPriceMappingTests}. \\
+G8 & A key and a token are never logged or printed, and a plain-value key is refused. & \repopath{CustomModelOptions.ToString}; \repopath{CustomModelSettings}; \repopath{ArenaOptionsValidator}. \\
+G9 & A custom id has no \repopath{@}, \repopath{\textasciitilde{}} or whitespace, is unique, and differs from every Copilot and fake id. & \repopath{ArenaOptionsValidator}; \repopath{ActiveCustomModels}; \repopath{FakeLlmGateway}. \\
+G10 & A custom model is listed, and started, only while the gateway is \repopath{Ready} or \repopath{Fake}. & \repopath{ModelCatalog}; \repopath{ChessPlayerFactory}. \\
+G11 & Cost and tokens never enter the rating. & \repopath{Chess.Rating} takes no cost input (CLAUDE.md invariant). \\
+\bottomrule
+\end{tabularx}
+\caption{The gateway's invariants, and what enforces each.}
+\end{table}
+
+\subsection{Open points and claims not yet verified live}\label{sec:llm-open}
+
+The following are stated in the code or the documentation, and are not confirmed by a live run. None of them is a known fault.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{Unit of AI credits.} One AI unit is assumed to equal one AI credit. The owner's smoke run prints the credits per request
+and confirms or corrects it.
+\item \textbf{No tools.} An empty \repopath{AvailableTools} list is assumed to mean that no tool is available. The SDK
+documentation does not state this. The reject-all permission handler is the second guard, and the live check must confirm it.
+\item \textbf{System message.} The replace mode is assumed to drop the runtime's own system message, and it is not confirmed live.
+\item \textbf{Command-line arguments.} A runtime started from \repopath{Copilot:CliPath} receives no arguments. If it needs a
+server-mode flag, the live check shows it, and the fix is one line in \repopath{BuildClientOptions}.
+\item \textbf{Sign-in for custom models.} Custom models are listed only while the runtime is \repopath{Ready}, so a runtime must be
+up even for a local endpoint. Whether a provider session also needs a Copilot sign-in is unknown.
+\item \textbf{Session-open failures in per-move styles.} As described above, such a failure aborts the game and is not recorded as an
+attempt. Whether it should instead be an attempt, which would forfeit the side, is a decision not yet taken.
+\item \textbf{Efforts of fake custom models.} A custom model that declares reasoning efforts is listed with them, but \repopath{FakeLlmGateway}
+refuses any effort for it, so a player on such a model cannot start. No check of an effort against the listed efforts was found
+in the Copilot gateway or in \repopath{Chess.Api}, which the README of \repopath{Chess.Llm} says the API does. Whether the fake should accept the declared efforts is open.
+\item \textbf{Trace activities.} The activities and their usage tags are emitted, but they cannot be unit-tested without a live session.
+\item \textbf{Documentation drift.} The README of \repopath{src/Chess.Llm} records the SDK as pinned at 1.0.28. The pin in
+\repopath{Directory.Packages.props} is 1.0.34, and this chapter follows the pin.
+\end{itemize}
+
+\endgroup
