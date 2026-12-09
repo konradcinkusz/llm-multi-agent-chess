@@ -1,4 +1,368 @@
 \section{Blazor web application}
 \label{chap:blazor-web}
 
-This chapter is maintained on the Blazor-web documentation branch.
+\finding{The web project is the only process a person sees. It is a Blazor Web App in interactive server mode. The
+server renders every page, each click and form submit travels to the server over a SignalR circuit, and the server
+calls \repopath{Chess.Api} over HTTP and Server-Sent Events (SSE). The browser runs no application code of its own.}
+
+This chapter describes \repopath{src/Chess.Web}: its host, its root components, its typed clients, its pages and
+shared components, its background loops, its error handling, its origin guard, its style and accessibility rules, and
+its test layers. The static public site (\repopath{Components/Site} and \repopath{Site/}) is written to files and is
+described here only where it meets the interactive side. The chapter reads the code as it is on the branch; where a
+rule is enforced by a test, the test is named.
+
+\subsection{Interactive-server roots}
+
+The host registers Razor components with interactive server rendering and maps the root component with the same
+render mode:
+
+\begin{verbatim}
+builder.Services.AddRazorComponents().AddInteractiveServerComponents();
+...
+app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
+\end{verbatim}
+
+The root document is \repopath{Components/App.razor}. It has two roots, \repopath{HeadOutlet} and \repopath{Routes}, and
+both take their mode from one property, \repopath{PageRenderMode}. That property is an
+\repopath{InteractiveServerRenderMode} with prerendering turned off, with one exception: a request for the not-found
+path is rendered as static HTML, so an unknown address answers 404 with the layout and its text, and no circuit is needed.
+
+The property is not prerendered on purpose. A prerender awaits the API inside the HTTP response, so with the API
+frozen a page load stayed blank for minutes. Without it the shell arrives at once and each page shows its own loading
+state. \repopath{App.razor} also links the scoped-styles bundle with \repopath{@Assets["Chess.Web.styles.css"]}; without
+that link every page rendered unstyled.
+
+Middleware order in \repopath{Program.cs} decides what a request meets first:
+
+\begin{verbatim}
+request
+  -> UseOriginGuard              403: foreign Host, Origin, Sec-Fetch-Site
+  -> MapDefaultEndpoints         /health and /alive
+  -> UseStatusCodePagesWithReExecute
+                                 unknown address: /not-found, status kept
+  -> UseAntiforgery
+  -> MapStaticAssets             app.css, favicon, framework script
+  -> MapRazorComponents<App>     pages, /_blazor negotiate and upgrade
+\end{verbatim}
+
+\finding{The guard sits in front of every endpoint, the circuit included, so a foreign page is refused before any
+component runs.}
+
+Two pages of the arena use the circuit differently. The OBS stage page sits under \repopath{BroadcastLayout}, which
+draws no header, navigation or status strip. The not-found page is the one page that never opens a circuit.
+
+\subsection{Browser and server boundary}
+
+The page load has three phases, and only the first is a plain HTTP response:
+
+\begin{verbatim}
+Browser             Chess.Web (server)              Chess.Api
+-------             ------------------              ---------
+GET /results -----> render App shell, no data
+             <----- HTML shell, blazor.web.js
+/_blazor ----------> negotiate, websocket upgrade,
+                     circuit created, Routes render
+                     ResultsPage.OnInitializedAsync
+                     ArenaApiClient ---------------> GET /api/ratings
+             <----- DOM diffs: loading, then data
+click, submit -----> handler runs on the server
+\end{verbatim}
+
+The split of responsibilities follows from that picture:
+
+\begin{itemize}
+  \item \textbf{Browser.} HTML, the stylesheets, \repopath{blazor.web.js} and the DOM. It forwards events and applies
+  the diffs it receives. It holds no game, rating or request data.
+  \item \textbf{Web server.} The component state of each open page (one object graph per circuit), the page code, the
+  typed clients, the origin guard, and the address of the API, \repopath{http://api}, which service discovery resolves.
+  \item \textbf{API.} The only holder of game, rating, tournament and persistence state.
+\end{itemize}
+
+No page calls the API from the browser. A search of the web sources outside the static site finds one script element,
+\repopath{\_framework/blazor.web.js}, and no \texttt{fetch} or \texttt{XMLHttpRequest}. Two consequences follow. The
+browser cannot reach \repopath{Chess.Api} through a page, so the API's origin rules never see a browser request from
+this UI. And the web process owns the failure: when the API is slow or down, the server decides what each page shows.
+
+\finding{The web process keeps no durable state. A closed tab ends its circuit and the state with it. A game is
+reopened from the address (\repopath{?game=}), and every other value comes from the API again.}
+
+When the circuit ends, the framework shows \repopath{\#blazor-error-ui} with a reload link. The layout's own
+\repopath{ErrorBoundary} handles a page that throws without ending the circuit (see the error section).
+
+\subsection{Typed clients and streams}
+
+\repopath{ArenaApiClient} holds one method per endpoint of the API contract, and each method owns its endpoint path.
+Every method returns the typed result or throws. Three helpers do the common work: \repopath{ReadJsonAsync}
+reads a success body with the web JSON defaults, \repopath{EnsureSuccessAsync} turns a refusal into an exception with
+the API's own words, and \repopath{WithQuery} appends only the parameters that are not null, percent-encoded. A
+method that returns a file (the game PGN, the benchmark report as Markdown) reads the text directly.
+
+The two clients are registered as named \repopath{HttpClient}s with the base address \repopath{http://api}, an infinite
+\repopath{Timeout}, and service discovery. The infinite client timeout is deliberate: the 100 s default would fire
+before the resilience handler's 150 s total budget, so the handler alone decides how long a call may take. The
+handler comes from \repopath{Chess.ServiceDefaults}, and no client adds a second one, because each handler multiplies
+the attempts.
+
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Client & Transport and reads & Bounds and retries \\
+\midrule
+\texttt{ArenaApiClient} & JSON request and response; one call per method & 60 s per attempt, 150 s total; GET is retried, POST and DELETE are attempted once \\
+\texttt{GameEventsClient} & SSE; headers read first, body streamed & the same handler for the connection; the stream itself ends on 45 s of silence \\
+\bottomrule
+\end{tabularx}
+
+The retry rule for unsafe methods is not a style choice. A retried POST made four tournaments, benchmarks or plans from
+one click, so the handler disables retries for POST and DELETE, and \repopath{ArenaApiClientResilienceTests} asserts one
+attempt for each and four for a GET.
+
+\paragraph{The event stream.} \repopath{GameEventsClient.StreamAsync} opens \repopath{/api/games/\{id\}/events} with
+\texttt{Accept: text/event-stream}, reads the headers before the body (\texttt{ResponseHeadersRead}), and passes the
+lines to \repopath{SseReader}. The reader implements the subset the arena sends:
+
+\begin{itemize}
+  \item an \texttt{event:} line names the message, and its absence makes it a \texttt{message};
+  \item \texttt{data:} lines accumulate and are joined with newlines; a blank line dispatches the event;
+  \item an event with no data is not dispatched; a stream that ends in the middle of an event discards that event;
+  \item a line that starts with a colon is a comment, which is how the API's 15 s \texttt{: ping} heartbeat arrives;
+  \item \texttt{id} and \texttt{retry} are read and ignored.
+\end{itemize}
+
+The idle limit is 45 s, which is three missed heartbeats. Any line, a comment included, counts as activity. After 45 s
+of silence the enumeration ends as if the stream had closed, and the page reconnects. The stream replays nothing, so
+the page opens the stream first and then loads the game; anything that the load does not cover arrives as a gap, and
+a gap makes the page load again.
+
+\paragraph{Contract copies.} \repopath{Chess.Web} references only \repopath{Chess.ServiceDefaults} and keeps its own
+DTO copies in \repopath{Api/ApiContracts.cs} and \repopath{Api/BroadcastContracts.cs}. The compiler therefore cannot see
+a renamed field in the API. The round-trip and parity tests catch the fields they pin, and nothing else.
+
+\subsection{Pages and components}
+
+\repopath{Routes} uses the default \repopath{MainLayout} for every page except the stage, which names
+\repopath{BroadcastLayout} in its \texttt{@layout} directive. \repopath{MainLayout} draws the brand, \repopath{NavMenu}, the always-on
+\repopath{StatusStrip} and the page inside an \repopath{ErrorBoundary}.
+
+\begin{itemize}
+  \item \textbf{Pages} live under \repopath{Components/Pages}, one folder per area: \repopath{Play}, \repopath{Results},
+  \repopath{HeadToHead}, \repopath{Tournaments}, \repopath{Benchmark}, \repopath{Games}, \repopath{Broadcast} (the live
+  stage and the plan) and \repopath{Admin} (attempts, requests, providers and the site).
+  \item \textbf{Shared components} live under \repopath{Components/Shared}: \repopath{ChessBoardSvg}, \repopath{StatusStrip},
+  and the \repopath{Game} parts (player bar, move table, engine log, usage summary).
+  \item \textbf{Charts} live under \repopath{Components/Charts}. Each chart is a Razor component that writes SVG from
+  its data; the geometry is in \repopath{ChartGeometry.cs} and \repopath{ModelMapGeometry.cs}, which have no markup.
+\end{itemize}
+
+\finding{Each area separates markup from logic. The \texttt{.razor} file holds the rendering and the lifecycle; a
+sibling \texttt{.cs} file holds the decisions as plain functions, such as \repopath{PlayChoices}, \repopath{ViewerPacer},
+\repopath{BenchmarkEstimate}, \repopath{TournamentFormRules}, \repopath{PlanPlanner} and \repopath{ResultsModel}. Those can
+be tested without a DOM.}
+
+The navigation has eight primary links and a \texttt{More} disclosure for the admin pages. The disclosure is a
+\texttt{details} element, so it needs no script. It is re-keyed on every location change, so it closes after a link is
+followed. \repopath{NavMenu} subscribes to \texttt{LocationChanged} and unsubscribes in \texttt{Dispose}.
+
+\paragraph{Navigation and forms.} State that a user may share lives in the address, so a reload or a shared link
+opens the same view:
+
+\begin{itemize}
+  \item \repopath{GamesPage} binds \texttt{model}, \texttt{status} and \texttt{page} with
+  \texttt{SupplyParameterFromQuery}, and writes them back with \texttt{Navigation.GetUriWithQueryParameters} and
+  \texttt{replace: true}. Back leaves the list rather than stepping through every filter.
+  \item \repopath{PlayPage} writes \texttt{?game=<id>\#board} when it starts a game, so a reload follows the same game.
+  \item Forms use \texttt{@onsubmit} with \texttt{@onsubmit:preventDefault}, as in \repopath{AttemptsPage} and
+  \repopath{ProvidersPage}. A submit is a circuit event, not an HTTP post, so the cross-site defence for a form is the
+  origin guard that refuses the circuit (below), not a per-form token.
+\end{itemize}
+
+\subsection{Background lifecycle and cancellation}
+
+A page loads in \texttt{OnInitializedAsync} or in an event handler. Work that outlives the call (a live stream, a
+poll, a timer) is started with \texttt{\_ = Loop(ct)} and a \texttt{CancellationTokenSource} kept in a field.
+\texttt{Dispose} calls \texttt{Cancel()} and deliberately does not dispose the source, because a reader may still hold
+one of its tokens. Every loop in the arena is one of these:
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.2\textwidth}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Loop & Where & Period & Ends when \\
+\midrule
+\texttt{FollowAsync} (stream and load) & \texttt{PlayPage} & reconnect after 2 s & \texttt{GameFinished} is applied, or the page leaves the game \\
+\texttt{TickAsync} & \texttt{PlayPage} & 1 s & the game is finished, or the page leaves \\
+\texttt{PaceAsync} & \texttt{PlayPage} & check every 250 ms & the game is finished and no move is still held back \\
+Broadcast poll & \texttt{LiveBroadcastPage} & 5 s & the page leaves \\
+Broadcast reconnect & \texttt{LiveBroadcastPage} & 2 s, doubling to 30 s & the schedule is over, or the page leaves \\
+Status poll & \texttt{StatusStrip} & 10 s & the strip is disposed \\
+Refresh & \texttt{TournamentDetailPage} & \texttt{TournamentFormat.\allowbreak RefreshInterval} & the page leaves \\
+\bottomrule
+\end{tabularx}
+
+Two rules hold for each of them. First, a timer or a stream callback runs outside any UI event, so every state change
+goes through \texttt{InvokeAsync} and ends with \texttt{StateHasChanged}. Without the call the tournament pages kept
+the status they had at first render. \texttt{ComponentBase.InvokeAsync} has no overload that returns a value, so a
+result comes back through a local variable. Second, cancellation has two sources, the page's own token and the
+idle-limit token inside \repopath{SseReader}, and a catch filter tells them apart:
+
+\begin{verbatim}
+// the page left: silent
+catch (OperationCanceledException) when (ct.IsCancellationRequested)
+// a timeout or an outage: show the message and keep the loop going
+catch (Exception ex) when (ApiFailure.IsFailure(ex, ct))
+\end{verbatim}
+
+The play page's follow loop is the most complete example of the pattern:
+
+\begin{verbatim}
+FollowAsync(gameId, ct)
+  |-- ReadStreamAsync(gameId, ct)
+  |     for each message:  InvokeAsync(ApplyEvent)
+  |       result Gap           -> LoadAsync
+  |       type GameFinished   -> LoadAsync, return
+  |     stream failed or closed:
+  |       LoadAsync, then IsOver? return : wait 2 s, reconnect
+  |-- TickAsync      (1 s)     repaints the thinking timer
+  |-- PaceAsync      (250 ms)  releases moves at the viewer's pace
+  '-- LoadAsync                game, engine log, usage (when finished)
+\end{verbatim}
+
+\subsection{Errors}
+
+Failures reach a page in several forms, and the page must survive all of them. \repopath{ApiFailure} maps each to words
+for the user, and no word names a library type:
+
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{0.5\textwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Exception & Shown to the user \\
+\midrule
+BrokenCircuitException & The arena API is not answering right now. This page tries again on its own. \\
+TimeoutRejectedException, TimeoutException, OperationCanceledException & The arena API took too long to answer. \\
+HttpRequestException, no status & The arena API cannot be reached, followed by the message. \\
+HttpRequestException, with status & The API's own reason: its validation messages, else its detail or title, else the status code. \\
+JsonException & The arena API sent a reply this page cannot read. \\
+\bottomrule
+\end{tabularx}
+
+The rules that the pages follow are the following. A loader catches with
+\texttt{catch (Exception ex) when (ApiFailure.IsFailure(ex, ct))}, where \texttt{IsFailure} is true for everything
+except the cancellation the page asked for itself. A loader that caught only \texttt{HttpRequestException} ended the
+circuit on the first timeout, because the resilience handler throws \texttt{BrokenCircuitException} and
+\texttt{TaskCanceledException} instead. When a refresh fails, the page keeps its last good data, shows the message, and
+keeps polling. A create call that was refused is not retried by the page; the message tells the user to check the
+list first, because the create may have happened.
+
+\texttt{MainLayout} recovers its \texttt{ErrorBoundary} when the body changes, so the next page starts clean. The
+reload button in the error content navigates with \texttt{forceLoad: true}. An unknown address shows the not-found page
+inside the layout, with its status kept. \repopath{OutageResilienceTests} pins the keep-data-and-keep-polling behaviour
+for each page that polls.
+
+\subsection{Origin guard}
+
+The web project calls the same \texttt{UseOriginGuard} as the API, from \repopath{Chess.ServiceDefaults}. The guard
+decides from four headers:
+
+\begin{enumerate}
+  \item \textbf{Host.} It must be \texttt{localhost}, \texttt{127.0.0.1} or \texttt{[::1]} on the arena's ports, the
+  API's service name, or a host listed in \texttt{Arena:AllowedOrigins}. Anything else is 403. This refuses DNS
+  rebinding: a page on another name that resolves to the loopback address sends no \texttt{Origin} on a GET.
+  \item \textbf{Origin.} When present, it must be one of the allowed origins. A foreign origin is 403.
+  \item \textbf{Sec-Fetch-Site.} \texttt{cross-site} is 403 even without an \texttt{Origin}, unless the request is a
+  top-level GET or HEAD navigation, which changes nothing and which the other site cannot read.
+  \item \textbf{No Origin.} A request without one (curl, a server-side client, a health probe) is allowed.
+\end{enumerate}
+
+The guard is the reason a foreign page cannot open a circuit. A cross-site POST to \texttt{/\_blazor/negotiate} with a
+foreign \texttt{Origin} gets 403, and so does the websocket upgrade on \texttt{/\_blazor}, so the socket is never
+opened. \repopath{OriginGuardTests} pins each of these, and it also pins that an owner origin negotiates a circuit
+normally.
+
+\subsection{Style, SVG and accessibility budgets}
+
+The style is plain CSS, with no script, no framework, no component library and no web font, so the app works offline
+(\repopath{docs/architecture/07-UI-STYLE.md}, section 1). The shared stylesheet \repopath{wwwroot/app.css} defines the
+tokens in a light block. A dark theme comes from \texttt{prefers-color-scheme: dark}, which redefines only the colour
+tokens. Scoped \texttt{.razor.css} files compile into the bundle that \repopath{App.razor} links.
+
+The budgets below are the limits the code and its tests enforce. A limit that no test or constant backs is marked as
+a design rule.
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Budget & Enforced by \\
+\midrule
+Colour only through tokens: no hex, \texttt{rgb()}, \texttt{hsl()} or named colour in \texttt{app.css} outside the two token blocks & \texttt{StyleContractTests.\allowbreak ColourComesOnlyFromTheTokenBlocks} \\
+All colour tokens defined in the light block and redefined in the dark block, and the dark block redefines nothing else & \texttt{StyleContractTests} (token tests) \\
+Shape, spacing and type tokens defined once, in the light block & \texttt{StyleContractTests.\allowbreak EveryShapeAndTypeTokenIsDefinedInTheLightBlock} \\
+Every shared class listed in 07-UI-STYLE section 4 has a rule & \texttt{StyleContractTests.EverySharedClassHasARule} \\
+Focus outline and reduced motion are styled & \texttt{StyleContractTests.FocusAndReducedMotionAreStyled} \\
+Every \texttt{table-wrap} is a focusable \texttt{role="region"} with a label & \texttt{AccessibilityContractTests} \\
+A table region is not named like the heading of its section (axe \texttt{landmark-unique}) & \texttt{AccessibilityContractTests} \\
+\texttt{.visually-hidden} defined once, in the shared stylesheet & \texttt{AccessibilityContractTests} \\
+Links in running text underlined; navigation pills not & \texttt{AccessibilityContractTests} \\
+Bar chart bars at most 32 px thick; a chart grows to at most 1.5 times its natural width & \texttt{ChartGeometry} constants and the chart tests \\
+Axes at nice steps (1, 2 or 5 times a power of ten) with five ticks by default & \texttt{ChartGeometry.NiceAxis} and its tests \\
+No horizontal page scroll at 390 px; wide tables scroll inside \texttt{.table-wrap}; 16 px gutter & design rule 4 in 07-UI-STYLE, not asserted by a test read for this chapter \\
+\bottomrule
+\end{tabularx}
+
+The board is the one place where a fixed palette is allowed. \repopath{ChessBoardSvg} draws an 800 by 800 view box with
+64 squares of 100 units, one \texttt{rect} per square, and a \texttt{role="img"} with the label \texttt{Chess board}.
+Its light and dark squares, the piece ink and the last-move and check highlights are literal colours. 07-UI-STYLE
+section 1 records that as an exception for a board drawn in wood in both themes. The colour test reads only the
+stylesheet, so the literal colours in the markup are outside its scope by design. Charts take their colours from
+\repopath{ChartPalette.cs} and the chart frame's own stylesheet, the other allowed place.
+
+\subsection{Static and interactive split}
+
+The arena has three kinds of output, and only one of them runs in a circuit:
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.3\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Output & Rendering & Circuit & Script \\
+\midrule
+Every page under \texttt{Routes} (play, results, tournaments, benchmark, requests, broadcast stage, admin) & interactive server, not prerendered & yes & \texttt{blazor.web.js} only \\
+\texttt{/not-found} & static HTML from the server, status kept & no & none \\
+Public static site (\repopath{Components/Site}, \repopath{Site/}) & written to files by the exporter and published from Actions & no & none; no Blazor reference \\
+\bottomrule
+\end{tabularx}
+
+The split is deliberate. The owner's app is interactive, because it must push live game and stage state. The public site
+is static, because it is read by anyone and must work with no server. \repopath{SiteExportTests} pins that no page of the
+export carries a script element or refers to Blazor. The site's own rules are outside this chapter.
+
+\subsection{Test layers}
+
+The tests in \repopath{tests/Chess.Web.Tests} and \repopath{tests/Chess.E2E} fall into six layers. Each layer proves a
+different thing, and no layer can stand in for another:
+
+\begin{enumerate}
+  \item \textbf{Pure logic.} Plain functions in the sibling \texttt{.cs} files, such as \repopath{ViewerPacerTests}
+  (driven by \repopath{ManualClock}), \repopath{PlanPlannerTests} and \repopath{BenchmarkEstimateTests}. No DOM, no network.
+  \item \textbf{Component.} 46 test files use bUnit's \texttt{TestContext} to render components with a fake handler in
+  place of the API (\repopath{FakeHandler}). They cover markup, events and the outage behaviour of each page.
+  \item \textbf{Host.} \texttt{WebApplicationFactory} runs the real application, because \repopath{Program} is public for
+  that purpose. \repopath{OriginGuardTests}, \repopath{NotFoundPageTests} and \repopath{ArenaApiClientResilienceTests}
+  need the real pipeline, not a component.
+  \item \textbf{Source contract.} Tests read a file from disk and check it. \repopath{InteractiveRenderModeTests} reads
+  \repopath{App.razor}; \repopath{StyleContractTests} and \repopath{AccessibilityContractTests} read \repopath{app.css}
+  and the \texttt{.razor} files. The root component's render mode cannot be seen by bUnit, which is why this layer exists.
+  \item \textbf{Browser journey.} Six Playwright journeys in \repopath{tests/Chess.E2E} run against the fake profile: live
+  game, replay, results, tournament, benchmark and a viewer request. They need Chromium, named by
+  \texttt{E2E\_CHROMIUM\_PATH} or found in the Playwright cache, and they never download a browser.
+  \item \textbf{Shape.} Round-trip and parity tests (\repopath{ContractRoundTripTests},
+  \repopath{LiveContractParityTests}) pin the copied DTOs against the API's JSON.
+\end{enumerate}
+
+The unit job runs everything except the browser journeys:
+
+\begin{verbatim}
+dotnet test Chess.sln --no-build --filter "FullyQualifiedName!~Chess.E2E"
+\end{verbatim}
+
+The journeys run in their own CI job, \texttt{e2e}. Each project prints its own \texttt{Passed!} or \texttt{Failed!} line,
+and the counts are not written into this chapter, because they go stale with every change.
+
+\paragraph{Known limits.} Four limits follow from the design and are stated here so that a reader does not assume
+otherwise. The DTO copies are checked by tests, not by the compiler. The source-contract tests prove that a rule is
+written in a file, not that the page behaves as the rule says. A loop started with \texttt{\_ =} that throws outside its
+own catch filter is not routed to the \texttt{ErrorBoundary}, because no render is running; each loop above catches the
+failures it expects, and a new loop must do the same. And the fixed board palette is a documented exception, so a
+change to the wood colours is a design decision, not a token edit.
