@@ -37,3 +37,16 @@ logs/
 
 # Visual Studio
 .vs/
+
+# LaTeX paper build output
+docs/papers/*.aux
+docs/papers/*.fdb_latexmk
+docs/papers/*.fls
+docs/papers/*.log
+docs/papers/*.nav
+docs/papers/*.out
+docs/papers/*.pdf
+docs/papers/*.snm
+docs/papers/*.synctex.gz
+docs/papers/*.toc
+docs/papers/*.vrb

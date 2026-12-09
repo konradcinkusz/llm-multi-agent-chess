@@ -1,0 +1,51 @@
+% ============================================================================
+% LLM Chess Arena -- software architecture and operating guide.
+%
+% This is a presentation of the repository's code and documentation. The
+% source of truth remains the implementation, CLAUDE.md, README.md, and the
+% documents under docs/architecture. If this paper and the code disagree, the
+% code and architecture decisions win.
+%
+% Build:
+%   ./scripts/build-papers.sh
+% ============================================================================
+\documentclass[11pt,a4paper]{article}
+
+\newcommand{\paperstatus}{DRAFT}
+\newcommand{\headerleft}{LLM Chess Arena --- Architecture and operations}
+\newcommand{\pdftitleline}{LLM Chess Arena: Architecture and Operations}
+\newcommand{\pdfauthorline}{Konrad Cinkusz}
+
+\input{house-preamble}
+
+\begin{document}
+
+\housetitle
+    {LLM Chess Arena}
+    {Architecture and Operations}
+    {Konrad Cinkusz}
+    {\url{https://github.com/konradcinkusz/llm-multi-agent-chess}}
+    {Repository documentation at the current commit}
+
+\begin{abstract}
+\noindent
+This document explains the structure, behavior, operating model, and quality
+controls of the LLM Chess Arena. It is assembled from independently maintained
+chapters so each software area can evolve and be reviewed separately.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+\input{chapters/ch01-architecture-runtime}
+\input{chapters/ch02-chess-engine}
+\input{chapters/ch03-llm-gateway}
+\input{chapters/ch04-analysis}
+\input{chapters/ch05-rating}
+\input{chapters/ch06-core-api-persistence}
+\input{chapters/ch07-product-workflows}
+\input{chapters/ch08-blazor-web}
+\input{chapters/ch09-publishing-reporting}
+\input{chapters/ch10-quality-operations}
+
+\end{document}
