@@ -104,7 +104,7 @@
                 else
                 {
                     <dl>
-                        @foreach (var (label, value) in new[] { ("Strategy", notes.Strategy), ("Plan", notes.Plan), ("Expect", notes.Expect), ("Watch", notes.Watch) })
+                        @foreach (var (label, value) in new[] { ("Strategy", notes.Strategy), ("Candidates", notes.Candidates), ("Plan", notes.Plan), ("Expect", notes.Expect), ("Watch", notes.Watch), ("Trigger", notes.Trigger) })
                         {
                             if (value is not null)
                             {
@@ -712,7 +712,7 @@
 
     private string StyleName(string styleId) => _styles.FirstOrDefault(style => style.Id == styleId)?.DisplayName ?? styleId;
 
-    /// <summary>The sides of the game on the board that play the strategy style, with their colour.</summary>
+    /// <summary>The sides of the game on the board that play a strategy style, with their colour.</summary>
     private IEnumerable<(string Color, PlayerSpec Player)> NotesSides
     {
         get
@@ -722,17 +722,20 @@
                 yield break;
             }
 
-            if (PlayerId.Parse(live.Summary.White.ModelId).Style == "strategy")
+            if (HasStrategyNotes(live.Summary.White.ModelId))
             {
                 yield return ("white", live.Summary.White);
             }
 
-            if (PlayerId.Parse(live.Summary.Black.ModelId).Style == "strategy")
+            if (HasStrategyNotes(live.Summary.Black.ModelId))
             {
                 yield return ("black", live.Summary.Black);
             }
         }
     }
+
+    private static bool HasStrategyNotes(string playerId) =>
+        PlayerId.Parse(playerId).Style is "strategy" or "deep-strategy";
 
     /// <summary>
     /// Reads the notes of the strategy players of the game on the board from the newest legal attempt of each side, and shows them.

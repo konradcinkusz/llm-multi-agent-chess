@@ -57,6 +57,26 @@ public class LiveStrategyTests
     }
 
     [Fact]
+    public void ADeepStrategyPlayerShowsCandidatesAndItsReplanTrigger()
+    {
+        const string reply =
+            "Strategy: Control the centre.\nCandidates: e4: expect e5; d4: expect d5; Nf3: expect d5\n" +
+            "Plan: e4, Nf3\nExpect: e5\nWatch: a tactical fork\nTrigger: the centre closes\nMove: e4";
+        var server = Server("gpt~deep-strategy", "claude", LiveFixtures.AttemptPage(
+            LiveFixtures.Attempt(1, "gpt~deep-strategy", reply)));
+        using var ctx = new BunitContext();
+        Wire(ctx, server);
+
+        var cut = Render(ctx, query: "?notes=true");
+
+        cut.WaitForAssertion(() => Assert.Equal(
+            "e4: expect e5; d4: expect d5; Nf3: expect d5",
+            cut.Find("[data-testid=broadcast-notes-white] [data-testid=notes-candidates]").TextContent));
+        Assert.Equal("the centre closes", cut.Find("[data-testid=notes-trigger]").TextContent);
+        Assert.Contains("Deep strategy", cut.Find("[data-testid=broadcast-notes-white] h2").TextContent);
+    }
+
+    [Fact]
     public void TheNotesFollowEachMoveOfTheGame()
     {
         var server = Server("gpt~strategy", "claude", LiveFixtures.AttemptPage(LiveFixtures.Attempt(1, "gpt~strategy", FirstReply)));

@@ -788,6 +788,7 @@ fingerprints carry does not change (a test pins it).
 | `board` | the goal and draw rules in the system prompt; an ASCII board (rank 8 on top, White upper case), each side's piece list, the material balance, the **full** game in PGN, the FEN, the legal moves sorted alphabetically | one SAN | **one per move** |
 | `think` | as `board`, plus "Your plan from your last move: …" when there is one | a short analysis (threats, plan, 2–3 candidates), then the lines `Plan: <one sentence>` and `Move: <SAN>` | **one per move** |
 | `strategy` (ADR-018) | as `board`, plus the notes of the player's last move ("Your notes from move N:" with its `Strategy:`, `Plan:`, `Expect:` and `Watch:` lines), its last four earlier plans, and "Your opponent's last move: …" | a short analysis that keeps, adjusts or abandons the notes, then the lines `Strategy:`, `Plan:`, `Expect:`, `Watch:` and `Move: <SAN>` | **one per move** |
+| `deep-strategy` (ADR-019) | as `board`, plus the previous strategy, three-candidate comparison, plan, expected reply, threats, explicit re-plan trigger, three earlier decisions and "Your opponent's last move: …" | compares the opponent's move with the expectation, challenges three legal candidates, then writes `Strategy:`, `Candidates:`, `Plan:`, `Expect:`, `Watch:`, `Trigger:` and `Move: <SAN>` | **one per move** |
 
 - **System prompt of `board` and `think`** (the goal, the same for every model): play to win, and checkmate ends the
   game. Trade only when the trade gains something. A draw by the fifty-move rule, threefold repetition or insufficient
@@ -803,6 +804,9 @@ fingerprints carry does not change (a test pins it).
 - **The `strategy` notes.** The player carries them, as it carries the `think` plan (`IPromptStyle.Remember`). Each of the
   four lines is cut at 250 characters and each earlier plan at 120. A strategy the reply does not restate is kept, and a
   reply with none of the four lines leaves the notes as they were. The move is read as in `think`.
+- **The `deep-strategy` decision.** The model challenges three legal candidates with a likely reply and risk, then keeps the
+  chosen continuation and an explicit abandonment trigger. Core fields are cut at 250 characters, `Candidates:` at 600, and
+  three earlier decisions at 240 each. Omitted structured fields are retained; an unstructured reply carries nothing new.
 - **No engine help.** No style tells the model what is attacked, hanging or best. The ranking measures the model, not
   Stockfish.
 - `FakeLlmGateway` answers in the `think` format when the system prompt asks for a `Move:` line, so the whole path runs
@@ -815,7 +819,7 @@ fingerprints carry does not change (a test pins it).
 public sealed record PromptStyleDto(string Id, string DisplayName, string Description, bool PerMoveConversation, string Version);
 ```
 
-`GET /api/prompt-styles` → `classic` first, then `board`, `think`, `strategy`. The benchmark fingerprint's `PromptVersion` becomes the
+`GET /api/prompt-styles` → `classic` first, then `board`, `think`, `strategy`, `deep-strategy`. The benchmark fingerprint's `PromptVersion` becomes the
 candidate's style version.
 
 ### 14.4 Choosing a style (run configuration)

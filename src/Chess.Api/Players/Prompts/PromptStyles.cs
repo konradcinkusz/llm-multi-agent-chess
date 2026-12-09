@@ -14,7 +14,7 @@ public static class PromptStyles
     public const string DefaultId = "classic";
 
     public static IReadOnlyList<IPromptStyle> All { get; } = [new ClassicPromptStyle(), new BoardPromptStyle(), new ThinkPromptStyle(),
-        new StrategyPromptStyle()];
+        new StrategyPromptStyle(), new DeepStrategyPromptStyle()];
 
     public static IPromptStyle Classic => All[0];
 

@@ -19,6 +19,8 @@ public sealed class FakeLlmGateway(int seed = 1, TimeSpan? latency = null, IEnum
     private const string LegalMovesPrefix = "Legal moves:";
     private const string MoveLinePrefix = "Move:";
     private const string StrategyLinePrefix = "Strategy:";
+    private const string CandidatesLinePrefix = "Candidates:";
+    private const string TriggerLinePrefix = "Trigger:";
     private const string FakeAId = "fake-a";
     private const string FakeBId = "fake-b";
     private const string DefaultEffort = "medium";
@@ -109,12 +111,16 @@ public sealed class FakeLlmGateway(int seed = 1, TimeSpan? latency = null, IEnum
     }
 
     /// <summary>
-    /// A system prompt that asks for a <c>Move:</c> line (the think style) gets the analysis, plan and move lines in that
-    /// order, so the think path runs offline. One that also asks for a <c>Strategy:</c> line (the strategy style) gets its
-    /// five lines. Any other system prompt gets the bare move, as before.
+    /// A system prompt that asks for a <c>Move:</c> line gets the analysis, plan and move lines, so the think path runs offline.
+    /// Strategy prompts get their structured notes as well. Any other system prompt gets the bare move, as before.
     /// </summary>
     private static string AnswerFormat(string systemPrompt, string move) =>
-        systemPrompt.Contains(StrategyLinePrefix, StringComparison.Ordinal)
+        systemPrompt.Contains(CandidatesLinePrefix, StringComparison.Ordinal)
+            ? $"Analysis: compared three legal candidates and checked a likely reply and risk for each.\n{StrategyLinePrefix} keep the pieces coordinated.\n" +
+              $"{CandidatesLinePrefix} {move}: legal and coordinated; the other legal moves do not yet improve the plan; each reply needs a fresh check.\n" +
+              $"Plan: play {move}, then choose again from the legal moves.\nExpect: any legal reply.\nWatch: newly created tactical threats.\n" +
+              $"{TriggerLinePrefix} abandon the plan if the opponent's reply forces a tactical response.\n{MoveLinePrefix} {move}"
+        : systemPrompt.Contains(StrategyLinePrefix, StringComparison.Ordinal)
             ? $"Analysis: the legal moves are listed in the prompt, and {move} is one of them.\n{StrategyLinePrefix} keep the pieces coordinated.\n" +
               $"Plan: play {move}, then choose again from the legal moves.\nExpect: any legal reply.\nWatch: nothing in particular.\n{MoveLinePrefix} {move}"
         : systemPrompt.Contains(MoveLinePrefix, StringComparison.Ordinal)

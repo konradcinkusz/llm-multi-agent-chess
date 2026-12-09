@@ -53,4 +53,25 @@ public class PromptStyleGameTests
             Assert.Contains("\nYour opponent's last move: ", attempt.Prompt);
         });
     }
+
+    [Fact]
+    public async Task ADeepStrategyGameFinishesWithStructuredDecisionsOnEveryMove()
+    {
+        await using var harness = new GameHarness(GameHarness.RealPlayers(new FakeLlmGateway(seed: 12)));
+        await harness.StartAsync();
+        var gameId = await harness.SeedGameAsync(new("llm", "fake-a~deep-strategy"), new("llm", "fake-b"));
+
+        var events = await harness.PlayToEndAsync(gameId);
+
+        Assert.IsType<GameFinished>(events[^1]);
+        var white = (await harness.LoadAttemptsAsync(gameId)).Where(a => a.Ply % 2 == 1 && a.Number == 1)
+            .OrderBy(a => a.Ply).ToList();
+        Assert.True(white.Count > 1);
+        Assert.All(white, attempt =>
+        {
+            Assert.Contains("\nCandidates: ", attempt.RawReply!);
+            Assert.Contains("\nTrigger: ", attempt.RawReply!);
+        });
+        Assert.All(white.Skip(1), attempt => Assert.Contains("Your deep-strategy notes from move", attempt.Prompt));
+    }
 }
