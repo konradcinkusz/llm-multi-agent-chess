@@ -19,7 +19,7 @@ public class RequestEndpointsTests
         Assert.NotNull(menu);
         Assert.Equal(new[] { "fa", "fb", "fah" }, menu.Items.Select(item => item.Code));
         Assert.All(menu.Items, item => Assert.True(item.EstimatedUsdPerSide > 0));
-        Assert.Equal(new[] { "classic", "board", "think", "strategy" }, menu.Styles);
+        Assert.Equal(new[] { "classic", "board", "think", "strategy", "deep-strategy" }, menu.Styles);
         Assert.Equal(new double[] { 1, 2, 5, 10, 20, 50 }, menu.TiersUsd);
         Assert.Equal(0.30, menu.FeeShare);
     }

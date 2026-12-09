@@ -344,3 +344,23 @@ styles behave as before.
 2 400 in and 1 200 out. Notes can anchor a model on a plan the position has refuted, which is why the prompt asks for the
 keep, adjust or abandon decision. Whether the style plays better is measured, not assumed: a tournament of one model under
 `think` and `strategy`, read in "Prompt styles compared".
+
+## ADR-019 — The `deep-strategy` prompt style: challenged candidates and re-plan triggers
+
+**Status:** Accepted (2026-12-09, owner request).
+
+**Context.** `strategy` carries an aim, plan, expected reply and threats, but it does not require the model to compare
+alternatives or state when the chosen continuation should be abandoned. A longer strategy can therefore remain a single
+unquestioned line of play.
+
+**Decision.** Add a fifth style, `deep-strategy`, without changing the existing styles. Before moving, the model compares the
+opponent's actual move with its previous expectation, examines three legal candidates, gives a likely reply and main risk for
+each, and challenges the apparent choice. It ends with `Strategy:`, `Candidates:`, `Plan:`, `Expect:`, `Watch:`, `Trigger:` and
+`Move:`. The player carries the latest structured fields and three bounded earlier decisions. Omitted fields survive, while an
+unstructured reply does not replace the previous state. Core fields are capped at 250 characters, `Candidates:` at 600, and
+journal entries at 240. No style receives engine evaluation.
+
+**Consequences.** Deep strategy spends more input and output tokens in exchange for explicit adversarial deliberation and a
+clear re-plan condition. The initial request estimate is 3 400 input and 1 800 output tokens per move until observed history is
+available. Its playing strength is measured separately through the player's styled identity; the prompt alone does not imply
+a rating advantage.

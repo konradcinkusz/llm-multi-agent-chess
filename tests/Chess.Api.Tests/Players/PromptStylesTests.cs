@@ -38,9 +38,9 @@ public class PromptStylesTests
     [Fact]
     public void TheStylesAreListedClassicFirstAndEachHasItsOwnVersion()
     {
-        Assert.Equal(["classic", "board", "think", "strategy"], PromptStyles.All.Select(s => s.Id));
+        Assert.Equal(["classic", "board", "think", "strategy", "deep-strategy"], PromptStyles.All.Select(s => s.Id));
         var versions = PromptStyles.All.Select(PromptStyles.VersionOf).ToList();
-        Assert.Equal(4, versions.Distinct().Count());
+        Assert.Equal(5, versions.Distinct().Count());
         Assert.All(versions, v => Assert.Matches("^sha256:[0-9a-f]{12}$", v));
     }
 
@@ -228,6 +228,67 @@ public class PromptStylesTests
         Assert.StartsWith("- move 1: plan 6 ", journal[0], StringComparison.Ordinal);
         Assert.StartsWith("- move 1: plan 3 ", journal[^1], StringComparison.Ordinal);
         Assert.All(journal, line => Assert.Equal("- move 1: ".Length + StrategyPromptStyle.JournalEntryLimit, line.Length));
+    }
+
+    [Fact]
+    public void TheDeepStrategyPromptChallengesThreeCandidatesAndHasNoEngineHelp()
+    {
+        var deep = PromptStyles.Find("deep-strategy")!;
+        var request = PlayerTestData.StartRequest();
+
+        var prompt = deep.Build(request, plan: null);
+
+        Assert.Contains("Examine three legal candidates.", prompt);
+        Assert.Contains("compare the opponent's actual move with Expect", prompt);
+        foreach (var label in new[] { "`Strategy: ", "`Candidates: ", "`Plan: ", "`Expect: ", "`Watch: ", "`Trigger: ", "`Move: <SAN>`" })
+        {
+            Assert.Contains(label, prompt);
+            Assert.Contains(label, deep.Corrective("Qxf7", ["e4", "Nf3"]));
+        }
+
+        Assert.DoesNotContain("best move", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Stockfish", prompt, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void DeepStrategyKeepsTheFullDecisionAndABoundedJournal()
+    {
+        var deep = PromptStyles.Find("deep-strategy")!;
+        var request = PlayerTestData.StartRequest();
+        string? notes = null;
+        for (var move = 1; move <= 6; move++)
+        {
+            notes = deep.Remember(
+                $"Strategy: control the centre\nCandidates: candidate {move} with reply and risk\nPlan: plan {move}\n" +
+                $"Expect: reply {move}\nWatch: threat {move}\nTrigger: change {move}\nMove: e4",
+                notes, request);
+        }
+
+        var latest = notes!.Split('\n');
+        Assert.Contains("Candidates: candidate 6 with reply and risk", latest);
+        Assert.Contains("Plan: plan 6", latest);
+        Assert.Contains("Trigger: change 6", latest);
+        var journal = latest.SkipWhile(line => line != "Your earlier deep decisions, newest first:").Skip(1).ToList();
+        Assert.Equal(DeepStrategyPromptStyle.JournalEntries, journal.Count);
+        Assert.StartsWith("- move 1: plan 5 | trigger: change 5", journal[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeepStrategyRetainsOmittedFieldsButNotUnstructuredReplyText()
+    {
+        var deep = PromptStyles.Find("deep-strategy")!;
+        var request = PlayerTestData.StartRequest();
+        var notes = deep.Remember(
+            "Strategy: control the centre\nCandidates: e4, d4, Nf3\nPlan: develop\nExpect: e5\nWatch: f2\nTrigger: centre breaks\nMove: e4",
+            previous: null, request);
+
+        var partial = deep.Remember("Plan: castle\nMove: Nf3", notes, request);
+
+        Assert.Contains("Strategy: control the centre", partial);
+        Assert.Contains("Candidates: e4, d4, Nf3", partial);
+        Assert.Contains("Plan: castle", partial);
+        Assert.Contains("Trigger: centre breaks", partial);
+        Assert.Equal(notes, deep.Remember("Nf3", notes, request));
     }
 
     [Fact]

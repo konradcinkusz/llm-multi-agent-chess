@@ -49,6 +49,7 @@ public sealed class RequestOptions
         ["board"] = new() { InputTokens = 1600, OutputTokens = 300 },
         ["think"] = new() { InputTokens = 2000, OutputTokens = 900 },
         ["strategy"] = new() { InputTokens = 2400, OutputTokens = 1200 },
+        ["deep-strategy"] = new() { InputTokens = 3400, OutputTokens = 1800 },
     };
 
     /// <summary>

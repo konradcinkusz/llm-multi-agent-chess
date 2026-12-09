@@ -185,4 +185,28 @@ public class PromptStyleConversationTests
         Assert.Throws<ArgumentException>(() =>
             new LlmChessPlayer(new PlayerDescriptor("llm", "fake-a~board"), conversation, 3, PromptStyles.Find("board")));
     }
+
+    [Fact]
+    public async Task DeepStrategyCarriesItsChallengedDecisionAndTheOpponentsMove()
+    {
+        var gateway = new RecordingGateway();
+        gateway.Replies.Enqueue(
+            "Strategy: control the centre\nCandidates: e4: ...e5, risk d5; d4: ...d5, risk c5; Nf3: ...d5, risk slow\n" +
+            "Plan: e4, Nf3, Bc4\nExpect: e5\nWatch: the f2 pawn\nTrigger: abandon if the centre is closed\nMove: e4");
+        gateway.Replies.Enqueue(
+            "The old plan still holds.\nCandidates: Nf3: ...Nc6, risk d5; Bc4: ...Nf6, risk castling; d3: ...Nf6, risk slow\n" +
+            "Plan: Nf3, Bc4\nExpect: Nc6\nWatch: the e4 pawn\nTrigger: abandon if e4 cannot be held\nMove: Nf3");
+        var player = await Factory(gateway).CreateAsync(
+            new PlayerDescriptor("llm", "fake-a~deep-strategy"), Guid.NewGuid(), Side.White, default);
+
+        await player.ChooseMoveAsync(PlayerTestData.StartRequest(), default);
+        string[] history = ["e4", "e5"];
+        var second = await player.ChooseMoveAsync(PlayerTestData.RequestFor(PlayerTestData.FenAfter(history), history), default);
+
+        Assert.Equal("Nf3", second.San);
+        Assert.Contains("Your deep-strategy notes from move 1:", gateway.Conversations[1].Prompts[0]);
+        Assert.Contains("Candidates: e4: ...e5, risk d5", gateway.Conversations[1].Prompts[0]);
+        Assert.Contains("Trigger: abandon if the centre is closed", gateway.Conversations[1].Prompts[0]);
+        Assert.Contains("Your opponent's last move: e5", gateway.Conversations[1].Prompts[0]);
+    }
 }

@@ -223,7 +223,8 @@ internal static class LiveFixtures
         [
           {"id":"classic","displayName":"Classic","description":"","perMoveConversation":false,"version":"v"},
           {"id":"think","displayName":"Think, then move","description":"","perMoveConversation":true,"version":"v"},
-          {"id":"strategy","displayName":"Strategy notes","description":"","perMoveConversation":true,"version":"v"}
+          {"id":"strategy","displayName":"Strategy notes","description":"","perMoveConversation":true,"version":"v"},
+          {"id":"deep-strategy","displayName":"Deep strategy","description":"","perMoveConversation":true,"version":"v"}
         ]
         """;
 

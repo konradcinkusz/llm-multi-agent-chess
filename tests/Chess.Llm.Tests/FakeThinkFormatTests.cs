@@ -37,6 +37,21 @@ public class FakeThinkFormatTests
     }
 
     [Fact]
+    public async Task ASystemPromptThatAsksForCandidatesGetsTheDeepStrategyFormat()
+    {
+        var gateway = new FakeLlmGateway(seed: 2);
+        await using var conversation = await gateway.StartConversationAsync(
+            new LlmConversationOptions("fake-a", "End with `Strategy:`, `Candidates:`, `Trigger:` and `Move:`.", TimeSpan.FromSeconds(5)), default);
+
+        var reply = await conversation.AskAsync(Prompt, default);
+
+        var lines = reply.Text.Split('\n');
+        Assert.Equal(["Analysis:", "Strategy:", "Candidates:", "Plan:", "Expect:", "Watch:", "Trigger:"],
+            lines[..7].Select(line => line[..(line.IndexOf(':') + 1)]));
+        Assert.Matches("^Move: (e4|d4)$", lines[7]);
+    }
+
+    [Fact]
     public async Task AnotherSystemPromptGetsTheBareMove()
     {
         var gateway = new FakeLlmGateway(seed: 2);

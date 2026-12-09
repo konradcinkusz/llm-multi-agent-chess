@@ -9,7 +9,7 @@ This works for three kinds of candidate:
 - a **Copilot model**, e.g. `claude-sonnet-4.5`;
 - a **variant** with a reasoning effort, `<model>@<effort>`, e.g. `claude-sonnet-4.5@medium`. Each effort is ranked as
   its own player;
-- a **prompt style**, `~<style>`, e.g. `fake-a~think`: the same player under another prompt (`classic`, `board`, `think` or `strategy`).
+- a **prompt style**, `~<style>`, e.g. `fake-a~think`: the same player under another prompt (`classic`, `board`, `think`, `strategy` or `deep-strategy`).
   Each style is its own player. Section 8 covers styled candidates and opponents.
 - **your own model** behind an OpenAI-compatible or Azure endpoint (vLLM, Ollama, LM Studio, a fine-tuned deployment).
   See [Your own model](#your-own-model).
@@ -367,7 +367,7 @@ curl -s -X POST http://127.0.0.1:5080/api/games -H 'Content-Type: application/js
 
 ```text
 The white player: 'fake-a~classic' names the default style: write the plain id, fake-a.
-The white player: 'nope' is not a prompt style. The styles are: classic, board, think, strategy.
+The white player: 'nope' is not a prompt style. The styles are: classic, board, think, strategy, deep-strategy.
 The white random player's model must be 'random'.
 ```
 

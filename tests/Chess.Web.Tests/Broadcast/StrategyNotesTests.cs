@@ -40,6 +40,16 @@ public class StrategyNotesTests
         Assert.Equal(StrategyNotes.FieldLimit, notes!.Plan!.Length);
     }
 
+    [Fact]
+    public void TheDeepStrategyFieldsAreReadAndCandidatesHaveTheirOwnLimit()
+    {
+        var notes = StrategyNotes.Parse(
+            "Candidates: " + new string('x', 700) + "\nTrigger: centre closed\nMove: e4");
+
+        Assert.Equal(StrategyNotes.CandidatesLimit, notes!.Candidates!.Length);
+        Assert.Equal("centre closed", notes.Trigger);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
