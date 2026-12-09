@@ -1,4 +1,438 @@
 \section{Chess engine}
 \label{chap:chess-engine}
 
-This chapter is maintained on the chess-engine documentation branch.
+\subsection{Scope}
+
+The chess engine is the rules layer of the arena. It is the project
+\repopath{src/Chess.Engine}, and it does one job: it knows what a chess
+position is and what may happen next. It reads and writes positions in
+Forsyth--Edwards Notation (FEN); it generates every legal move of a position;
+it names moves in Standard Algebraic Notation (SAN); it reads the tolerant text
+a player or a language model writes; it decides whether the game has ended and
+why; and it writes the finished game as Portable Game Notation (PGN).
+
+The engine has no other knowledge. It does not know about models, prompts,
+databases, clocks, or the web. Two projects reference it:
+\repopath{src/Chess.Api} and \repopath{src/Chess.Analysis}. Its project file
+declares no package and no project reference, which is the ``none'' row of the
+dependency budget in \repopath{CLAUDE.md}.
+
+The source is four files. \repopath{ChessBoard.cs} holds the piece types, the
+\texttt{ChessMove} record, the board, FEN, move generation, SAN, and game
+status. \repopath{MoveNotation.cs} holds the tolerant reader.
+\repopath{Pgn.cs} holds the PGN writer. The tests live in
+\repopath{tests/Chess.Engine.Tests}.
+
+\subsection{Board model}
+
+The board is an array of 64 squares. Each square holds a \texttt{Piece}, a
+value type made of a \texttt{PieceType} (none, pawn, knight, bishop, rook,
+queen, king) and a \texttt{Side} (white or black). An empty square holds
+\texttt{Piece.Empty}, whose type is \texttt{None}.
+
+A square is one integer. Its index is \texttt{rank * 8 + file}, where file 0 to 7
+is the files a to h and rank 0 to 7 is the ranks 1 to 8. So a1 is 0, h1 is 7,
+a8 is 56, and h8 is 63. The helpers \texttt{Rank}, \texttt{File},
+\texttt{Square}, \texttt{ToAlgebraic} and \texttt{FromAlgebraic} convert between
+the index and the name.
+
+\begin{verbatim}
+   8 | 56 57 58 59 60 61 62 63
+   7 | 48 49 50 51 52 53 54 55
+   6 | 40 41 42 43 44 45 46 47
+   5 | 32 33 34 35 36 37 38 39
+   4 | 24 25 26 27 28 29 30 31
+   3 | 16 17 18 19 20 21 22 23
+   2 |  8  9 10 11 12 13 14 15
+   1 |  0  1  2  3  4  5  6  7
+       a  b  c  d  e  f  g  h
+\end{verbatim}
+
+Beyond the squares, a board holds the side to move; four castling flags, one
+for each of K, Q, k and q; the en passant target square, or $-1$ when there is
+none; the half-move clock; the full-move number; and the list of position keys
+used for repetition. A \texttt{ChessBoard} is mutable. \texttt{LoadFen} and
+\texttt{ApplyMoveSan} change it in place.
+
+\subsection{FEN: reading and writing a position}
+
+A FEN record has four to six whitespace-separated fields: placement, side to
+move, castling, en passant, half-move clock, and full-move number. A missing
+half-move clock defaults to 0 and a missing full-move number to 1. (The XML
+comment on \texttt{LoadFen} says six fields; the code and its tests accept four
+to six.)
+
+Reading is all or nothing. \texttt{LoadFen} throws a \texttt{FormatException}
+that names the first problem. \texttt{TryLoadFen} returns \texttt{false} with
+the same message and leaves the board exactly as it was. The parser builds a
+candidate position and assigns it only when every check has passed. A successful
+load also clears the repetition history, so the loaded position is the first
+one of a new history.
+
+The checks run in this order:
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Field & Rule \\
+\midrule
+Whole text & Not empty; four to six fields. \\
+Placement & Exactly eight ranks separated by \texttt{/}. Each rank holds eight
+squares: digits 1 to 8 stand for empty runs, no two digits may be adjacent, and
+the letters must be \texttt{PNBRQKpnbrqk}. No pawn may stand on rank 1 or rank 8. \\
+Kings & Exactly one king of each colour. \\
+Side & \texttt{w} or \texttt{b}. \\
+Castling & \texttt{-}, or letters from \texttt{KQkq} with no letter repeated. \\
+En passant & \texttt{-}, or a square on the 3rd or 6th rank that matches the side to
+move: the 6th rank when White is to move, the 3rd when Black is. The square must be
+empty. \\
+Clocks & The half-move clock is an unsigned integer. The full-move number is an
+integer of 1 or more. \\
+Check & The side not to move is not in check, since the position could not have
+arisen. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Writing is the reverse, and it is canonical. \texttt{ToFen} writes the ranks from
+8 down to 1, with empty runs as digits; the side to move; the castling flags in the
+order K, Q, k, q, or \texttt{-} when none is held; the en passant target square or
+\texttt{-}; and both clocks. After any double pawn step the target square is
+recorded, whether or not a capture is possible, as the FEN convention requires.
+A loaded FEN, written back, reproduces its canonical form.
+
+\subsection{Legal move generation}
+
+Move generation runs in two stages.
+
+The first stage generates pseudo-legal moves for the side to move, visiting the
+pieces in square order from index 0 upward. The rules for each piece are:
+
+\begin{itemize}
+  \item \textbf{Pawn.} One step forward when the square is empty; two steps from
+  the second rank (White) or the seventh (Black) when both squares are empty; a
+  diagonal capture of an enemy piece; a diagonal move onto the en passant target
+  square; and, when a move reaches the last rank, four moves, one for each of
+  queen, rook, bishop and knight.
+  \item \textbf{Knight.} The eight jumps. Squares off the board are skipped, and
+  squares held by the side's own pieces are excluded.
+  \item \textbf{Bishop, rook, queen.} Rays along the diagonal, orthogonal or both
+  sets of directions. A ray stops at the first piece, which it captures if the
+  piece is an enemy. Wrap-around is prevented by checking that each step changes
+  the file and the rank by at most one.
+  \item \textbf{King.} One step in each of the eight directions, plus castling.
+\end{itemize}
+
+Castling is generated only when every condition holds: the king stands on e1
+(or e8); the castling flag for that wing is still held; a rook of the same colour
+stands in the corner (a1 or h1, a8 or h8); the squares between king and rook are
+empty; and the king's starting square, the square it crosses, and its destination
+are all unattacked by the opponent. A castling move is recorded as the king moving
+two squares: \texttt{e1g1} and \texttt{e1c1} for White, with the rook moved
+alongside in the board update.
+
+The second stage is the legality filter. For each pseudo-legal move the engine
+applies the move to a copy of the board and keeps it only when the mover's king
+is not attacked afterwards. \texttt{GetLegalMoves} never changes the board it
+is called on.
+
+Attack detection works backwards from the target square. \texttt{IsAttacked}
+looks for an enemy pawn, knight, king, and for an enemy bishop or queen along the
+diagonals and an enemy rook or queen along the files and ranks. \texttt{IsInCheck}
+finds the king by scanning the board and asks whether it is attacked.
+
+En passant has one rule: the target square is set only by a double pawn step,
+so a capture onto it is generated only when a pawn could take in the same
+position. The pawn removed is the one on the square behind the target, from the
+capturing side's point of view. The legality filter then rejects the capture if it
+would leave the king in check, which covers the case of a pinned pawn.
+
+\subsection{SAN: writing a move}
+
+\texttt{GetLegalMoves} gives every legal move its SAN, computed against the full
+list of legal moves, so disambiguation is always relative to what is legal. The
+SAN of a move is built from these parts, in order:
+
+\begin{enumerate}
+  \item Castling is \texttt{O-O} (kingside) or \texttt{O-O-O} (queenside), with no
+  piece letter.
+  \item A piece letter: \texttt{N}, \texttt{B}, \texttt{R}, \texttt{Q} or
+  \texttt{K}. Pawns have none.
+  \item Disambiguation, for knights, bishops, rooks and queens only. If another
+  piece of the same type and colour can reach the same square, the origin is
+  added: its file if no rival shares that file; otherwise its rank if no rival
+  shares that rank; otherwise both. For example \texttt{Nbd7} and \texttt{R1e2}.
+  \item A capture marker \texttt{x}. A pawn capture begins with its origin file,
+  as in \texttt{exd5}.
+  \item The destination square.
+  \item For a promotion, \texttt{=} and the piece: \texttt{e8=Q}.
+  \item A suffix: \texttt{\#} if the move mates, \texttt{+} if it gives check,
+  nothing otherwise. The engine decides this by applying the move to a copy and
+  asking whether the opponent has any legal reply.
+\end{enumerate}
+
+Applying a move takes the same notation back. \texttt{ApplyMoveSan} and
+\texttt{FindBySan} compare the text exactly against the SAN of the legal moves,
+check and mate suffixes included. So \texttt{Nf3} is refused when the move gives
+check and only \texttt{Nf3+} is accepted. An unknown or illegal move returns
+\texttt{false} and leaves the board unchanged.
+
+\subsection{Tolerant reading of replies}
+
+A model's reply is free text, so \texttt{TryResolve} in \texttt{MoveNotation} reads
+it with one rule set, \texttt{Clean}, which every reader in the arena
+shares. \texttt{Clean} does four things, in order: it removes quotes, code ticks,
+Markdown emphasis and whitespace from both ends; it removes a leading move number
+such as \texttt{12.} or \texttt{12...}; it removes trailing punctuation and check
+marks (\texttt{.} \texttt{,} \texttt{;} \texttt{:} \texttt{!} \texttt{?}
+\texttt{+} \texttt{\#}); and it turns a leading \texttt{0-0} into \texttt{O-O}.
+
+The cleaned text is then matched against the legal moves. If it has the shape of
+a UCI move, that is two squares, plus an optional promotion letter in lower case
+(\texttt{qrbn}), the move is matched by origin, destination and promotion.
+Otherwise it is matched against the SAN of each legal move with the trailing
+\texttt{+} and \texttt{\#} removed on both sides. Exactly one legal move must
+match. The result is that move's canonical SAN. Ambiguous or illegal text is
+rejected.
+
+The consequences follow from those rules:
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Reply & Outcome \\
+\midrule
+\texttt{**Nf3**}, \texttt{\textasciigrave Nf3\textasciigrave}, \texttt{12. Nf3}, \texttt{Nf3!} & Accepted as \texttt{Nf3}. \\
+\texttt{0-0}, \texttt{0-0-0} & Accepted as castling. \\
+\texttt{e2e4}, \texttt{e7e8q} & Accepted as UCI, matched by squares and promotion. \\
+\texttt{Nf3\#} when \texttt{Nf3} only develops & Accepted. The check mark is not verified. \\
+\texttt{Nd2} when both knights can reach d2 & Rejected. The legal SAN is \texttt{Nbd2} or \texttt{Nfd2}, and that exact text is required. \\
+\texttt{nf3}, \texttt{E2E4} & Rejected. Matching is case-sensitive. \\
+\texttt{e8Q}, \texttt{e7e8Q} & Rejected. A promotion takes \texttt{=} in SAN, and a lower-case letter in UCI. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\texttt{ToUci} writes the canonical UCI form: \texttt{e2e4}, \texttt{e7e8q}, and
+castling as the king's two-square move, \texttt{e1g1}.
+
+\subsection{Applying a move}
+
+\texttt{ApplyMoveSan} finds the legal move, applies it, and appends the new
+position key to the repetition history. Applying a move changes the board as
+follows:
+
+\begin{itemize}
+  \item A king move clears both castling flags of its side. A two-square king
+  move also moves the rook.
+  \item A rook leaving a corner (a1, h1, a8, h8) clears the flag for that corner.
+  \item A rook captured on its corner clears the opponent's flag for that corner.
+  \item A double pawn step sets the en passant target to the square it passed.
+  \item An en passant capture removes the pawn on the square behind the target.
+  \item A promotion replaces the pawn with the chosen piece.
+  \item The half-move clock returns to 0 on a pawn move or a capture, and otherwise
+  rises by one.
+  \item The full-move number rises after Black moves, and the side to move changes.
+\end{itemize}
+
+Castling flags are only ever removed by play. They are set from the FEN and
+from nothing else.
+
+\subsection{Game status}
+
+\texttt{GetStatus} gives one status by a fixed order of tests:
+
+\begin{enumerate}
+  \item No legal move: \texttt{Checkmate} when the side to move is in check,
+  otherwise \texttt{Stalemate}. Mate and stalemate take precedence over every
+  draw rule, including one reached on the same move.
+  \item The current position key has occurred at least three times in the
+  history: \texttt{DrawRepetition}.
+  \item The half-move clock has reached 100: \texttt{DrawFiftyMoves}.
+  \item Insufficient material: \texttt{DrawInsufficientMaterial}.
+  \item Otherwise \texttt{Check} when in check, and \texttt{Ongoing} when not.
+\end{enumerate}
+
+The two draw rules are applied automatically. The rules of chess let a player
+claim them; the engine declares them as soon as the condition holds.
+
+The position key, used for repetition, is 64 characters of piece placement, the
+side to move, the castling flags that are still held, and the en passant target.
+The target counts only when a pawn could really capture there, as FIDE rule 9.2
+requires, so an en passant square that nobody can use does not make two
+positions different. The clocks are not part of the key.
+
+Insufficient material means a dead position. It covers king against king; king
+and one knight or one bishop against king; and king and bishop against king and
+bishop when both bishops stand on squares of the same colour. Two minor pieces
+on one side (king and two knights against king) are not dead, and neither are
+bishops of opposite colours, nor any rook, queen or pawn.
+
+\texttt{GetStatusText} gives the English text shown in the interface, such as
+\texttt{Checkmate! Black wins!} and \texttt{Draw (Repetition)}.
+\texttt{IsGameOver} is true for checkmate, stalemate and the three draws, and
+false for check. Nothing is cached. Each call to \texttt{GetStatus} searches
+for a legal reply again, and each legal move carries its SAN, computed on a copy.
+
+\subsection{PGN export}
+
+\texttt{Pgn.Write} takes the tags, an optional start FEN, the moves as SAN, the
+result, and an optional termination word. The rules are:
+
+\begin{itemize}
+  \item The result must be \texttt{1-0}, \texttt{0-1}, \texttt{1/2-1/2} or
+  \texttt{*}. Anything else is refused.
+  \item With no start FEN the game starts from the standard position. A start
+  FEN is loaded with the same rules as any FEN.
+  \item The Seven Tag Roster comes first, in order: \texttt{Event}, \texttt{Site},
+  \texttt{Date}, \texttt{Round}, \texttt{White}, \texttt{Black}, \texttt{Result}.
+  A missing or blank value takes a placeholder: \texttt{?}, or \texttt{????.??.??}
+  for the date. The \texttt{Result} tag always holds the result argument.
+  \item \texttt{Termination} follows \texttt{Result}. It is the argument, or else
+  the \texttt{Termination} entry of the tags, and is omitted when neither is set.
+  \item A start that differs from the standard one in placement, side, castling or
+  en passant writes \texttt{SetUp} set to \texttt{1} and a \texttt{FEN} tag. Clocks are ignored
+  in that comparison.
+  \item Any other tags follow in ordinal order of their names.
+  \item A tag value has its line breaks replaced by spaces, and its backslashes and
+  quotation marks escaped. A tag name must be non-empty and hold no whitespace,
+  quotation mark or square bracket.
+  \item The movetext is checked move by move. Each SAN must be a legal move in its
+  position and must match exactly, so it must carry its check suffix. White moves
+  are numbered \texttt{12.}; Black's are numbered \texttt{12...} when Black's move
+  opens the movetext, and unnumbered otherwise. Each move is one token, so wrapping
+  never separates a number from its move. Lines wrap at 80 columns, and the result
+  is the last token.
+\end{itemize}
+
+The writer does not verify the result or the termination text. It writes a
+\texttt{1-0} that the position does not support, if the caller passes one. The
+writer is pure: its only inputs are its arguments, and the date is a tag the
+caller supplies, not the clock.
+
+\subsection{Purity and determinism}
+
+\texttt{Chess.Engine} is pure in the sense the architecture needs. Its project
+file declares no packages and no references. A search of \repopath{src/Chess.Engine}
+finds no console, file system, clock, random number, network, or asynchronous
+code. The same input always gives the same output, and move order is fixed by
+the square-by-square generation.
+
+The board itself is not thread-safe. It holds mutable state and no lock, so one
+board belongs to one task at a time. Legality checks never mutate it, since each
+check runs on a clone that does not copy the repetition history.
+
+\subsection{Edge cases}
+
+The table lists the situations the rules must get right, with the test that pins
+each one. Test names are in \repopath{tests/Chess.Engine.Tests}.
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.8cm}X>{\raggedright\arraybackslash}p{5.4cm}@{}}
+\toprule
+Situation & Required behaviour & Pinned by \\
+\midrule
+Start position & 20 legal moves. & \texttt{StartingPositionTests} \\
+Published node counts & Perft counts match the published values: the start
+position to depth 4; Kiwipete to depth 3; positions 3 and 4 to depth 4 and 3;
+positions 5 and 6 to depth 3. These positions are dense with castling, pins and
+promotions. & \texttt{PerftTests} \\
+Castling through or into attack & Not generated. & \texttt{PerftTests} \\
+Castling right lost & Clears on king or rook moves, and on a rook captured on its
+corner. & \texttt{RepetitionTests} \\
+En passant & Legal only without exposing the king; repetition counts it only when
+legal. & \texttt{RepetitionTests}, \texttt{FenValidationTests} \\
+Promotion & Four SAN choices; the check suffix only where it checks. & \texttt{SanTests} \\
+Disambiguation & Rooks on one rank or file; queens needing both. & \texttt{SanTests} \\
+Mate on the 100th half-move & Checkmate, not a draw. & \texttt{ChessBoardRegressionTests} \\
+Fifty-move and threefold & Draw at 100 half-moves and at three occurrences. &
+\texttt{StatusTests} \\
+Dead positions & Insufficient-material cases drawn; others not. & \texttt{StatusTests} \\
+Rejected move & \texttt{ApplyMoveSan} returns false and the board is unchanged. &
+\texttt{SanTests}, \texttt{ChessBoardRegressionTests} \\
+Rejected FEN & Refused with the first problem named; the board is unchanged. &
+\texttt{FenValidationTests} \\
+Exact PGN & Scholar's mate matches its fixture byte for byte. & \texttt{PgnTests} \\
+PGN termination and set-up & Ordered as the PGN export rules state; non-standard
+starts write \texttt{SetUp} and \texttt{FEN}. & \texttt{PgnTests} \\
+PGN escaping, wrapping, refusal & Escapes applied; 80-column wrap; illegal moves,
+bad results and bad tag names refused. & \texttt{PgnTests} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Known gaps}
+
+Reading the code and running it showed the following. They are described here as
+current behaviour, and no test covers any of them.
+
+\begin{enumerate}
+  \item \textbf{En passant target without a pawn behind it.} The FEN parser checks
+  the rank and emptiness of the en passant square, but not that a pawn stands
+  behind it. The position below is accepted. The engine generates \texttt{dxe6},
+  and the capture removes the black knight on e5.
+  \begin{verbatim}
+  4k3/8/8/3Pn3/8/8/8/4K3 w - e6 0 1
+  \end{verbatim}
+  Play never produces such a position, since a target is set only by a real
+  double step, so the gap is reachable only through a FEN loaded from outside the
+  engine.
+  \item \textbf{Castling flags not matched to the placement.} The position below
+  is accepted, with all four castling flags on a board that has no rooks:
+  \begin{verbatim}
+  4k3/8/8/8/8/8/8/4K3 w KQkq - 0 1
+  \end{verbatim}
+  Move generation is
+  unaffected, because castling also needs the king on e1 or e8 and a rook in the
+  corner. But \texttt{ToFen} echoes the flags, and the repetition key counts
+  them.
+  \item \textbf{Result and termination unverified.} \texttt{Pgn.Write} takes the
+  result and termination as given. Separately, a check mark in a reply is ignored
+  when the reply is read (the tolerant reading subsection).
+  \item \textbf{Automatic draws.} The rules let a player claim the fifty-move and
+  threefold draws; the engine declares them without a claim, as soon as the
+  condition holds (the game status subsection).
+\end{enumerate}
+
+\subsection{Invariants}
+
+\begin{itemize}
+  \item A square index is \texttt{rank * 8 + file}, with a1 at 0 and h8 at 63.
+  \item Every move the board generates is legal for the side to move in the
+  position as loaded, and every move it applies comes from that list.
+  \item A rejected FEN or a rejected move leaves the board unchanged.
+  \item Every SAN written to a PGN is a legal move in its position, with its
+  suffix.
+  \item Castling flags are only removed by play, and only set by a FEN.
+  \item Mate and stalemate take precedence over the draw rules.
+  \item A position key ignores the clocks, and its en passant part counts only when
+  a capture is legal.
+  \item The engine is pure: it reads no clock, file, network or random source.
+\end{itemize}
+
+\subsection{Tests}
+
+\texttt{Chess.Engine.Tests} is an xUnit project, and it passes at this commit. Its
+files and what they pin are:
+
+\begin{itemize}
+  \item \texttt{FenTests}: the round trip, the standard FEN, the dash for no
+  castling, the recorded en passant square, and the clocks.
+  \item \texttt{FenValidationTests}: each rejection with its message, the unchanged
+  board after a refusal, the clock defaults, and a legal en passant square accepted.
+  \item \texttt{SanTests}: the piece letters, disambiguation, castling notation,
+  promotion, suffixes, and refusals in \texttt{ApplyMoveSan}.
+  \item \texttt{MoveNotationTests}: the tolerant forms, UCI, and \texttt{Clean}.
+  \item \texttt{PerftTests}: published node counts.
+  \item \texttt{StatusTests}: each status, the dead positions, and the two draw
+  rules.
+  \item \texttt{RepetitionTests}: the en passant and castling parts of the position
+  key.
+  \item \texttt{StartingPositionTests} and \texttt{ChessBoardRegressionTests}: the
+  start position, rejected text, and the mate on the hundredth half-move.
+  \item \texttt{PgnTests}: the byte-for-byte fixture, termination, set-up, escaping,
+  wrapping, and refusals.
+\end{itemize}
+
+No test covers the two FEN gaps in the known gaps subsection. A regression test
+for each belongs in \texttt{FenValidationTests} once they are fixed.
