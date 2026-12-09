@@ -1,4 +1,662 @@
 \section{Core API and persistence}
 \label{chap:core-api-persistence}
 
-This chapter is maintained on the core-API documentation branch.
+\subsection{Scope and sources}
+
+This chapter describes the core of \repopath{src/Chess.Api}: the game runner that plays queued
+games, the players that choose the moves, the attempt log, the persistence model and its
+migrations, the start-up sweep, the live event stream, the HTTP contracts, and the rating and
+results reads over the stored games. Broadcast, viewer requests, benchmark runs, the reporter
+and the results archive are described in their own chapters. They appear here only at the
+points where they touch the core, and each such point is named.
+
+The code is the source of truth. The rules it implements are stated in
+\repopath{docs/architecture} (sections 3.3, 4, 5, 7 and 10) and
+\repopath{docs/RATING.md}. Where those documents and the code disagree, this chapter follows
+the code and records the disagreement in section~\ref{sec:core-discrepancies}.
+
+\subsection{Summary}
+
+\begin{itemize}[leftmargin=*]
+  \item A game is one row of the table \texttt{games}. Its state is read from two timestamps:
+    \texttt{started\_at} and \texttt{finished\_at} (section~\ref{sec:core-lifecycle}).
+  \item A bounded queue feeds \texttt{Arena:MaxConcurrentGames} workers (default 2). Each worker
+    plays one game to its end. The queue is held in memory and is rebuilt from the database
+    after a restart (section~\ref{sec:core-runner}).
+  \item A ply is persisted in one \texttt{SaveChanges} call before any event for that ply is
+    published. The stored moves are the only game state that survives a restart.
+  \item An illegal reply is recorded and corrected. After \texttt{Arena:MaxAttemptsPerMove}
+    attempts the side forfeits. There is no fallback move, and no code path plays a move that
+    the board did not accept (section~\ref{sec:core-players}).
+  \item A game that was started but never finished is closed as \texttt{interrupted} by the
+    start-up sweep, before the API reports ready (section~\ref{sec:core-startup}).
+  \item Ratings are recomputed from the stored games on each read. The table
+    \texttt{rating\_snapshots} is history only and is never read back into a calculation
+    (section~\ref{sec:core-ratings}).
+\end{itemize}
+
+\subsection{Entities and persistence model}
+\label{sec:core-entities}
+
+The core owns five tables. Each is mapped by one entity class in
+\repopath{src/Chess.Api/Persistence/Entities}. The context is \texttt{ArenaDbContext}
+(\repopath{src/Chess.Api/Persistence/ArenaDbContext.cs}).
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}p{3.6cm}X@{}}
+\toprule
+Table & Primary key & Role and writer \\
+\midrule
+games & \texttt{id} & One row per game: the players as kind and model columns, \texttt{rated}, the
+  current position (\texttt{start\_fen}, \texttt{current\_fen}), \texttt{ply\_count}, the PGN and
+  the three timestamps. Created by \texttt{POST /api/games}; updated by \texttt{GameRun}. \\
+moves & \texttt{(game\_id, ply)} & One row per played ply: SAN, the position after it, the number of
+  attempts, latency and token totals. Written by \texttt{GameRun}. The columns
+  \texttt{centipawn\_loss} and \texttt{best\_san} are left null by the runner and filled later by
+  the quality pipeline. \\
+move\_attempts & \texttt{(game\_id, ply, number)} & Every LLM reply, legal or not, with its prompt, raw
+  reply, parsed SAN, latency, usage, and \texttt{rejection\_kind} (section~\ref{sec:core-players}).
+  Written by \texttt{GameRun}, including the attempts of a forfeit. \\
+tournaments & \texttt{id} & A run of games: its models (a \texttt{jsonb} string array), the games per pair,
+  the concurrency, its status, and the benchmark fields. Written by the tournament service. \\
+rating\_snapshots & \texttt{id} (bigint) & One row per model for each snapshot batch, with the rating,
+  its interval and the game it follows (\texttt{after\_game\_id}). Written by the snapshot writer. \\
+\bottomrule
+\end{tabularx}
+\caption{The core tables. Broadcast and request tables are described in their own chapters.}
+\end{table}
+
+\paragraph{Relations and delete rules.}
+\begin{itemize}[leftmargin=*]
+  \item \texttt{games.tournament\_id} references \texttt{tournaments} with \texttt{RESTRICT}: a
+    tournament that has games cannot be deleted.
+  \item \texttt{moves.game\_id} and \texttt{move\_attempts.game\_id} reference \texttt{games} with
+    \texttt{CASCADE}. Deleting a game removes its plies and attempts.
+  \item \texttt{rating\_snapshots.after\_game\_id} references \texttt{games} with \texttt{RESTRICT}.
+    A game that a snapshot follows cannot be deleted.
+\end{itemize}
+
+\paragraph{Column conventions.} Column names are \texttt{snake\_case} by a loop over the model in
+\texttt{OnModelCreating}, not by a naming package. \texttt{ModelsConverter} stores
+\texttt{tournaments.models} as a JSON array of strings, and the \texttt{jsonb} type is set only
+for PostgreSQL. A game's result is a PGN result string (\texttt{1-0}, \texttt{0-1},
+\texttt{1/2-1/2} or \texttt{*}). The default \texttt{*} means ``no decided result''.
+
+\paragraph{Indexes.} Four indexes serve the core reads:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \texttt{IX\_games\_tournament\_id}: the tournament filter.
+  \item \texttt{IX\_rating\_snapshots\_model\_taken\_at}: history by model.
+  \item \texttt{IX\_rating\_snapshots\_after\_game\_id}: the cursor of the snapshot writer.
+  \item \texttt{IX\_move\_attempts\_created\_at\_game\_id\_ply\_number}: the newest-first order of
+    \texttt{GET /api/attempts}. The primary key cannot serve that order.
+\end{itemize}
+
+\paragraph{Migrations.} The migrations live in \repopath{src/Chess.Api/Persistence/Migrations}.
+Six exist, in this order:
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{8.6cm}X@{}}
+\toprule
+Migration & Core effect \\
+\midrule
+20261024122033\_InitialCreate & Creates \texttt{tournaments}, \texttt{games}, \texttt{move\_attempts},
+  \texttt{moves} and \texttt{rating\_snapshots}, with their keys, foreign keys and three indexes. \\
+20261024184423\_AddBroadcast & Broadcast schedule and slot tables. Integration point only:
+  a slot references a game, and such a game is never queued again (section~\ref{sec:core-startup}). \\
+20261025084741\_AddAttemptUsage & Adds the usage columns to \texttt{move\_attempts}: tokens, reasoning,
+  cached input, AI credits and \texttt{rejection\_kind}. \\
+20261025131406\_AddBenchmarkKind & Adds \texttt{kind} and \texttt{candidate} to \texttt{tournaments}. \\
+20261026133518\_AddRequests & Viewer request tables. Integration point only: a request references a game
+  (section~\ref{sec:core-startup}). \\
+20261117203043\_RunBuildVersionsAndAttemptIndex & Adds \texttt{app\_version}, \texttt{formula\_version}
+  and \texttt{prompt\_version} to \texttt{tournaments}, and the attempt index. \\
+\bottomrule
+\end{tabularx}
+\caption{Migration history for the core tables, oldest first.}
+\end{table}
+
+The CI job \texttt{postgres} runs \texttt{dotnet ef migrations has-pending-model-changes}, so a
+change to an entity without a migration fails the build.
+
+\subsection{Game lifecycle}
+\label{sec:core-lifecycle}
+
+\subsubsection{States}
+
+A game has three states. They are derived from the timestamps, and \texttt{ToSummary} reports
+them as \texttt{queued}, \texttt{running} and \texttt{finished}
+(\repopath{src/Chess.Api/Games/GameEndpoints.cs}).
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{2.9cm}X@{}}
+\toprule
+State & \texttt{started\_at} & \texttt{finished\_at} & Meaning \\
+\midrule
+queued & null & null & Saved, waiting for a worker. Lost from memory on restart, and requeued
+  (section~\ref{sec:core-runner}). \\
+running & set & null & A worker has begun the game. The row stays \texttt{running} until its end is saved. \\
+finished & set or null & set & The end is saved, with \texttt{result}, \texttt{termination} and the PGN.
+  An abort of a queued game gives \texttt{finished} with \texttt{started\_at} null. \\
+\bottomrule
+\end{tabularx}
+\caption{Game states, read from the timestamps.}
+\end{table}
+
+\begin{verbatim}
+POST /api/games                 worker dequeues the game
+      |                                 |
+      v                                 v
+  [queued] ------------------------> [running]
+      |   \                              |  \
+      |    \ DELETE before play          |   \ host stops, or the end
+      |     \ (aborted, never started)   |    \ cannot be saved
+      |      \                           |     v
+      |       `--> [finished: aborted]   |  [running, unfinished]
+      |                                  |     |  start-up sweep
+      |  the move loop ends:             |     v
+      |  checkmate, stalemate, ...,      |  [finished: interrupted]
+      |  forfeit, budget, adjudicated,   |
+      |  aborted, technical failure      |
+      v                                  v
+                 [finished: result and termination set, PGN written]
+\end{verbatim}
+
+\subsubsection{Terminations}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{4.8cm}>{\raggedright\arraybackslash}p{2.2cm}X@{}}
+\toprule
+Termination & Result & Rule (code) \\
+\midrule
+checkmate & 1-0 or 0-1 & The side to move is mated; the other side wins
+  (\texttt{GameTermination.FromStatus}). \\
+stalemate, insufficient-material, fifty-move, threefold & 1/2-1/2 & The engine status of the
+  position after the last ply. \\
+forfeit-white, forfeit-black & 0-1 or 1-0 & The mover gave no legal move in its attempts
+  (section~\ref{sec:core-players}). The game is not replayed. \\
+adjudicated & by verdict & At \texttt{Arena:MaxPlies} (default 200): Stockfish's evaluation from White's
+  view decides at +/-300 centipawns, or, without an engine, a material difference of 5 points or more
+  decides. Otherwise a draw. An engine that fails at this point is ignored, and the material rule decides. \\
+budget & by verdict & The same verdict, when a viewer-paid game reaches its budget
+  (\texttt{GameBudgetExhaustedException}). It is an integration point with the request chapter. \\
+aborted & * & Stopped by \texttt{DELETE}, by a tournament cancellation, or by a technical failure
+  (section~\ref{sec:core-runner}). The game is not rated. \\
+interrupted & * & Set by the start-up sweep on a game that was running when the host stopped. \\
+\bottomrule
+\end{tabularx}
+\caption{Termination words and their results. The words follow 03 section 3.3, with \texttt{budget} added.}
+\end{table}
+
+\subsubsection{The ply loop}
+
+\begin{verbatim}
+GameRun.PlayAsync(ct):
+  white, black := players.CreateAsync(...)   # opens LLM conversations
+  game.StartedAt ??= now;  SaveChanges
+  history := SANs already stored
+  board := Replay(history)
+  loop:
+    if FromStatus(board) is an end        -> return it
+    if game.PlyCount >= MaxPlies          -> return Adjudicate(...)
+    mover := side to move
+    PlayPly(mover):
+      publish MoveStarted
+      move := mover.ChooseMoveAsync(...)  # up to MaxAttemptsPerMove
+      add one MoveAttempt row per attempt
+      if every attempt is a gateway error
+          -> SaveChanges; throw TechnicalGameFailure
+      if forfeit
+          -> SaveChanges; publish; return Forfeit(side)
+      apply SAN to board; add Move row; PlyCount := ply
+      SaveChanges     # one transaction: attempts, move, game row
+      publish AttemptRecorded*, AttemptRejected*, MovePlayed
+    pacer.AfterMoveAsync(ct)   # budget check first, then the pause
+\end{verbatim}
+
+\paragraph{Replay.} The board is rebuilt from the start FEN and the stored SANs, so that
+repetition and the fifty-move rule see the earlier positions. If the stored moves do not replay,
+the board falls back to the stored position and a warning is logged. The game then continues from
+that position. This path exists for corrupted rows and is not reached in a normal run.
+
+\paragraph{Finish.} \texttt{GameRun.FinishAsync} clears the change tracker first. A ply that failed to save
+leaves its inserts in the tracker, and saving again would repeat the failure. The stored game is then
+loaded afresh, its result, termination and finish time are written, and the PGN is written from the
+stored SANs with the tags \texttt{Event}, \texttt{Date}, \texttt{White} and \texttt{Black}.
+
+\subsection{Players and the no-fallback invariant}
+\label{sec:core-players}
+
+\texttt{ChessPlayerFactory} creates one player per side from the descriptor kind. The kind
+\texttt{random} gives a \texttt{RandomChessPlayer}, which draws from the legal moves with a seeded
+RNG and never forfeits. The kind \texttt{llm} needs a gateway in state \texttt{Ready} or
+\texttt{Fake}, and otherwise throws \texttt{LlmUnavailableException}. The model id may carry a
+prompt style and an effort (\texttt{model@effort}), parsed by \texttt{ModelVariant}.
+
+\subsubsection{The attempt loop}
+
+\texttt{LlmChessPlayer.PlayMoveAsync} makes the move as follows.
+
+\begin{enumerate}[leftmargin=*]
+  \item Build the rated prompt for the position and the legal SANs. Open the move's conversation
+    first if the style is per-move (\texttt{board}, \texttt{think}, \texttt{strategy}). Opening
+    counts as latency of attempt 1.
+  \item Ask for a reply. Map its text to a move with \texttt{MoveNotation.TryResolve}. A reply
+    counts only if it resolves to a legal move on the board the request describes.
+  \item If it is legal, store the attempt and return the move. Otherwise classify the reply
+    (\texttt{RejectionClassifier}), store the attempt with its reason, and send a corrective
+    follow-up in the same conversation that names the legal moves.
+  \item Repeat until \texttt{Arena:MaxAttemptsPerMove} attempts (default 3) have been used. Then
+    return a forfeit, which keeps every attempt.
+\end{enumerate}
+
+A timeout, an exception from the gateway, and a reply that is not one move each count as an
+attempt. A cancellation is not an attempt: \texttt{OperationCanceledException} with the caller's
+token is rethrown, and nothing is stored for it.
+
+\subsubsection{Rejection kinds}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{2.8cm}X@{}}
+\toprule
+Kind & When it is assigned \\
+\midrule
+unparseable & The reply is not one move: prose around it, or no move-shaped text. \\
+illegal & One move-shaped reply that is not legal in this position. \\
+ambiguous & The reply matches several legal moves once disambiguation is dropped (for example \texttt{Rc7} when \texttt{Rac7} and \texttt{Rfc7} are both legal). \\
+timeout & No reply within \texttt{Arena:MoveTimeoutSeconds} (default 180). \\
+error & The gateway raised an exception for this attempt. \\
+\bottomrule
+\end{tabularx}
+\caption{Rejection kinds stored in \texttt{move\_attempts.rejection\_kind}. Legal attempts have none.}
+\end{table}
+
+\subsubsection{Forfeit and technical failure}
+
+Two outcomes end a move without a legal reply, and the code treats them differently.
+
+\begin{itemize}[leftmargin=*]
+  \item \finding{Forfeit.} At least one attempt was not a gateway error. The side forfeits,
+    the game ends with \texttt{forfeit-white} or \texttt{forfeit-black}, and the game is rated.
+    A timeout, an illegal reply or an unparseable reply is the model's own failure
+    (\texttt{GameRun.IsGatewayFailure}).
+  \item \finding{Technical failure.} Every attempt was an \texttt{error}, so the model was never
+    heard. The game is aborted, not rated, and \texttt{TechnicalFailureCooldown} starts. The
+    attempts are kept for the log.
+\end{itemize}
+
+Any other exception that stops a game (the conversation could not be opened, a crash, or an
+internal check such as a SAN that the board rejects) is also a technical failure. The game is
+aborted and the cooldown starts. The no-fallback rule holds throughout: no code path substitutes
+a move for a side that did not produce a legal one.
+
+\subsection{The runner: queue, workers and slots}
+\label{sec:core-runner}
+
+\texttt{GameRunner} (\repopath{src/Chess.Api/Games/GameRunner.cs}) is a \texttt{BackgroundService}
+and the only component that plays games.
+
+\subsubsection{Queueing and deduplication}
+
+\begin{itemize}[leftmargin=*]
+  \item The queue is a bounded \texttt{Channel<Guid>} of capacity 1024. \texttt{EnqueueAsync} waits
+    when it is full.
+  \item A \texttt{ConcurrentDictionary} of \texttt{GameSlot} objects holds every queued or running
+    game. \texttt{TryAdd} makes enqueueing idempotent, so a game is never queued or played twice.
+  \item \texttt{MaxConcurrentGames} workers read the queue. Each game runs in its own
+    \texttt{DbContext} from the factory. No two workers share a context.
+  \item \texttt{MaxConcurrentGames} below 1 stops the host with \texttt{ArgumentOutOfRangeException}.
+\end{itemize}
+
+The POST path stores the row first and enqueues second. The row is written with
+\texttt{CreateDbContextAsync}, then \texttt{EnqueueAsync} is called. If the request is cancelled
+between the two, the row stays queued and is requeued at the next start.
+
+\subsubsection{Abort and cancellation}
+
+Three tokens can stop a game, and each produces a different record. \texttt{PlayOrEndAsync}
+checks them in this order.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{5.4cm}X@{}}
+\toprule
+Trigger & Observed as & Recorded as \\
+\midrule
+Abort while queued (\texttt{DELETE} or tournament cancel) & \texttt{OperationCanceledException} at the first
+  check in \texttt{PlayAsync}, before any player is created & \texttt{aborted}; \texttt{started\_at} stays null. \\
+Abort while running & \texttt{OperationCanceledException} with \texttt{AbortRequested} set, from the slot's
+  token & \texttt{aborted}. The plies already stored are kept, and the PGN is written. \\
+Host stop & \texttt{OperationCanceledException} with the host's \texttt{stoppingToken} & Nothing is saved
+  as an end. The game stays \texttt{running}, and the next start's sweep closes it as \texttt{interrupted}. \\
+Budget spent & \texttt{GameBudgetExhaustedException} from the pacer & \texttt{budget}, adjudicated at the board. \\
+Technical failure & \texttt{TechnicalGameFailureException} or any other exception & \texttt{aborted}, and the
+  cooldown starts. \\
+\bottomrule
+\end{tabularx}
+\caption{Cancellation and its recorded outcome. A host stop is the only case that leaves a row unfinished on purpose.}
+\end{table}
+
+\texttt{TryAbort} returns false for a game that is not in the slot table or whose slot is marked
+finished. \texttt{DELETE} answers 204 either way, so the endpoint is idempotent. A slot is marked
+finished once the end has been saved, or its saving has failed, and before \texttt{GameFinished} is published.
+
+\subsubsection{Requeue after a restart}
+
+The queue is in memory, so a game saved as queued is lost when the process stops. Once the
+database is ready, \texttt{RequeueQueuedGamesAsync} queues again every game that:
+
+\begin{itemize}[leftmargin=*]
+  \item has no \texttt{started\_at} and no \texttt{finished\_at};
+  \item has no \texttt{tournament\_id}, because the tournament scheduler dispatches its own games
+    with its own concurrency; and
+  \item is not referenced by a broadcast slot or a viewer request, because the broadcast runner
+    plays those, paced. This is an integration point with the broadcast and request chapters.
+\end{itemize}
+
+The games are queued oldest first by \texttt{created\_at}. If the database is not ready, nothing is
+requeued and a warning is logged.
+
+\subsubsection{Technical failure cooldown}
+
+\texttt{TechnicalFailureCooldown} is a singleton. The runner records each technical failure, and the
+tournament dispatch asks it before starting a game. The pause is \texttt{Arena:TechnicalCooldown}
+(default 15 s) after the first failure, and it doubles with each failure in a row, up to
+\texttt{Arena:\allowbreak MaxTechnicalCooldown} (default 2 min). A game that ends with a real result clears
+the pause. Defaults give 15 s, 30 s, 60 s and then 120 s.
+
+\subsection{Start-up: migration, readiness and the sweep}
+\label{sec:core-startup}
+
+\texttt{MigrationHostedService} runs in the background, so the process answers HTTP while it works.
+In order, it does the following.
+
+\begin{enumerate}[leftmargin=*]
+  \item For a relational provider, call \texttt{MigrateAsync}. For InMemory, call
+    \texttt{EnsureCreatedAsync}.
+  \item Run \texttt{InterruptedGameSweep.SweepAsync}. The sweep closes every game with no
+    \texttt{finished\_at} that either has a \texttt{started\_at}, or is owned by a broadcast slot or
+    a viewer request. Each one gets result \texttt{*}, termination \texttt{interrupted} and
+    \texttt{finished\_at} set to now. The sweep is idempotent: a second run closes nothing.
+  \item Call \texttt{DatabaseReadiness.MarkReady}, with the number of games swept. If either step
+    throws, \texttt{MarkFailed} is called instead.
+\end{enumerate}
+
+\texttt{GameRunner.RequeueQueuedGamesAsync} waits for \texttt{DatabaseReadiness.Finished}, so it
+reads the rows only after the sweep. \texttt{DatabaseHealthCheck} reports \texttt{Degraded} while
+migrating, \texttt{Healthy} when ready, and \texttt{Unhealthy} after a failure, and the rest of the
+app keeps running.
+
+\subsection{Endpoints and the event flow}
+\label{sec:core-endpoints}
+
+All routes are relative to \texttt{/api}. Problem responses use RFC 7807 through
+\texttt{TypedResults.Problem}.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{6.2cm}X@{}}
+\toprule
+Route & Behaviour \\
+\midrule
+\texttt{POST /games} & Validates both sides, inserts the game with result \texttt{*} and the start FEN,
+  enqueues it, and returns 201 with \texttt{Location}. 400 for an invalid side. 503 when an LLM side is
+  requested and the gateway has a warning. Random sides are accepted while the gateway is signed out. \\
+\texttt{GET /games?page\&pageSize\&model\&status} & A page of summaries, newest first. \texttt{status} must be
+  \texttt{queued}, \texttt{running} or \texttt{finished}. Page size defaults to 50 and is capped at 200. \\
+\texttt{GET /games/\{id\}} & Summary, FENs and the moves in ply order. 404 for an unknown id. \\
+\texttt{GET /games/\{id\}/events} & The live stream described below. 404 for an unknown id. \\
+\texttt{GET /games/\{id\}/pgn} & The PGN as \texttt{application/x-chess-pgn}. 409 while the game has no PGN, which is
+  until it ends. \\
+\texttt{DELETE /games/\{id\}} & Aborts a queued or running game. 204 whether or not it was running. 404 for an
+  unknown id. \\
+\texttt{GET /attempts?gameId\&model\&legal\&page\&pageSize} & The attempt log, newest first, with the same
+  paging limits. 400 for invalid paging. \\
+\bottomrule
+\end{tabularx}
+\caption{Core game and attempt endpoints (\repopath{src/Chess.Api/Games/GameEndpoints.cs},
+\repopath{src/Chess.Api/Attempts/AttemptExtensions.cs}).}
+\end{table}
+
+\subsubsection{Live stream}
+
+\texttt{GET /games/\{id\}/events} answers \texttt{text/event-stream}. Each event is written as
+\texttt{event: <TypeName>} followed by its JSON on \texttt{data:}. The handler does three things in
+order.
+
+\begin{enumerate}[leftmargin=*]
+  \item It subscribes to the in-memory stream first, so no event published after this point is
+    lost.
+  \item It reads the game row. If the game has finished, it writes one \texttt{GameFinished} from the
+    stored result and closes the stream.
+  \item Otherwise it streams the events of the subscription. If no event arrives within 15 seconds it
+    writes a comment, \texttt{: ping}. The stream closes after \texttt{GameFinished}.
+\end{enumerate}
+
+\finding{The stream does not replay history.} A subscriber that connects during a game receives
+only the events published after its subscription. An earlier ply is read from
+\texttt{GET /games/\{id\}} instead. A subscription is released when the client disconnects, when
+the stream is enumerated to its end, or when its cancellation token fires.
+
+\texttt{InMemoryGameEventStream} is the fan-out. It keeps one unbounded channel per subscriber, so a
+publish never waits for a reader. A slow reader grows its own queue instead of slowing the game. The
+stream lives in one process, so a restart ends every subscription.
+
+\subsubsection{Event order}
+
+For each ply, the events are published in this order, and each follows the save it describes.
+
+\begin{verbatim}
+MoveStarted        (before the first attempt; carries the model id)
+AttemptRecorded    (one per attempt, legal or not, once the move is decided)
+AttemptRejected    (one per illegal attempt, after the same save)
+MovePlayed         (legal move only; carries FEN after, attempts, latency)
+...
+GameFinished       (once per game, even when saving the end failed)
+\end{verbatim}
+
+\finding{Attempts arrive in a burst.} \texttt{AttemptRecorded} is published when the whole move is
+decided, not as each reply returns. A live log therefore shows a move's attempts together, after the
+last one. A move that forfeits publishes \texttt{AttemptRecorded} and \texttt{AttemptRejected} and then
+\texttt{GameFinished}. A technical failure publishes \texttt{AttemptRecorded} only, and then
+\texttt{GameFinished} with termination \texttt{aborted}.
+
+\subsection{Concurrency and shared state}
+\label{sec:core-concurrency}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.2cm}X@{}}
+\toprule
+Shared state & Synchronisation and invariant \\
+\midrule
+Game queue (\texttt{Channel<Guid>}) & Bounded, single channel read by up to \texttt{MaxConcurrentGames} workers. \\
+Slot table (\texttt{ConcurrentDictionary}) & \texttt{TryAdd} enforces one slot per game. \texttt{TryRemove} runs in the
+  \texttt{finally} of the worker, after \texttt{GameFinished}. \\
+\texttt{GameSlot} & A lock guards \texttt{Abort} and \texttt{Dispose}. The flags \texttt{AbortRequested} and \texttt{Finished}
+  are \texttt{volatile}. An abort after disposal does nothing. \\
+Game rows & One \texttt{DbContext} per game run. Each ply is one \texttt{SaveChanges} call. \\
+\texttt{TechnicalFailureCooldown} & A lock guards the failure count and the deadline. \\
+Event stream & A lock guards the subscriber table. Publishing never waits for a subscriber. \\
+Rating snapshot writer & A static \texttt{SemaphoreSlim(1,1)} admits one batch at a time, whether from the background
+  service or the archive import, so no batch is written twice. \\
+Rating memo & One computation per scope runs at a time; a second request waits for it instead of starting another fit
+  (\repopath{src/Chess.Api/Ratings/RatingMemo.cs}). \\
+\bottomrule
+\end{tabularx}
+\caption{Shared state in the core and how each is protected.}
+\end{table}
+
+The game row has one writer, the worker that plays it. Two writers would be possible only if a game
+were queued twice, and \texttt{TryAdd} rules that out. A host stop is handled by the sweep, not by a
+second writer.
+
+\subsection{Ratings and results reads}
+\label{sec:core-ratings}
+
+\subsubsection{Which games are rated}
+
+\texttt{RatedGameLoader} reads a game as rated when \texttt{rated} is true and \texttt{result} is not
+\texttt{*}. Its outcomes are ordered by id. The White score is 1, 1/2 or 0 for \texttt{1-0},
+\texttt{1/2-1/2} and \texttt{0-1}. Any other result on a rated game is an error, not a draw. A random
+side is rated as the model \texttt{random}, whatever id its row stores. Its move statistics are
+summed in the database. The average centipawn loss is null unless every move of that side has a
+value, so one unanalysed move cannot bias the average.
+
+The results archive uses a second predicate, \texttt{ResultsGames.RatedDecided}. That one also
+requires \texttt{finished\_at} and one of the three decided results. Both predicates agree on every
+row the runner writes, because the result and the finish time are written together. They are
+separate code paths, though, and that is recorded in section~\ref{sec:core-discrepancies}.
+
+\subsubsection{Leaderboard and history}
+
+The leaderboard, the pairwise reading and the matrix are computed on read by \texttt{RatingExtensions}.
+The inputs come from \texttt{RatedGameLoader}, and the result is cached by \texttt{RatingMemo} under
+\texttt{RatedGameLoader.\allowbreak VersionAsync}. That version is the count of rated games, the newest finish
+time, and the move counts with their centipawn totals. It changes whenever a game is rated or a move
+is annotated, so a cached result is never stale. The cache is dropped on restart and is never
+written to the database.
+
+\subsubsection{Snapshots}
+
+\texttt{RatingSnapshotService} runs \texttt{RatingSnapshotWriter.WriteNewAsync} on a
+\texttt{PeriodicTimer}, first after one interval. The writer orders the decided rated games by
+\texttt{finished\_at} and then by id. It takes the newest \texttt{rating\_snapshots.after\_game\_id} as
+the cursor and writes one batch for each game after it. A batch is the rating report over every rated game up to and
+including that game, with one row per model. The cursor is the only value read back from the table. A
+failed pass is logged, and the cursor does not move, so the next tick retries the same games.
+
+\subsubsection{Attempts}
+
+\texttt{GET /attempts} joins each attempt to its game, filters by game, model (the side the ply
+belongs to) and legality, and orders by \texttt{created\_at} descending. The index in section
+\ref{sec:core-entities} serves that order.
+
+\subsection{Contracts}
+\label{sec:core-contracts}
+
+The DTOs are records in \repopath{src/Chess.Api/Contracts} and
+\repopath{src/Chess.Api/Games}. The shapes below are the ones the core returns.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily\raggedright\arraybackslash}p{4.4cm}X@{}}
+\toprule
+Type & Fields and meaning \\
+\midrule
+CreateGameRequest & White, Black (PlayerSpec: Kind, ModelId) and Rated. \\
+GameSummaryDto & Id, TournamentId, White, Black, Rated, State (queued, running, finished), Result,
+  Termination (nullable), PlyCount, CreatedAt, FinishedAt. \\
+GameDetailDto & Summary, StartFen, CurrentFen and the MoveDto list in ply order. \\
+MoveDto & Ply, Color, San, FenAfter, Attempts, LatencyMs, InputTokens, OutputTokens, CentipawnLoss, BestSan. \\
+AttemptDto & GameId, Ply, Number, ModelId, Prompt, RawReply, ParsedSan, Legal, LatencyMs, Error,
+  CreatedAt, and the usage and rejection fields. \\
+PageDto\textless T\textgreater & Items, Page, PageSize, Total. \\
+IGameEvent & GameId and At, and the records MoveStarted, AttemptRecorded, AttemptRejected, MovePlayed
+  and GameFinished (section~\ref{sec:core-endpoints}). \\
+\bottomrule
+\end{tabularx}
+\caption{Core response shapes.}
+\end{table}
+
+The event records are serialised with \texttt{EventJson}, and their type name is the SSE event name.
+None of these contracts carries a Copilot SDK type, which only \texttt{Chess.Llm} may reference.
+
+\subsection{Provider differences}
+\label{sec:core-providers}
+
+The default is PostgreSQL. InMemory exists for the tests and the \texttt{fake} launch profile. The
+difference matters in four places.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{4.4cm}X@{}}
+\toprule
+Aspect & PostgreSQL & InMemory \\
+\midrule
+Schema & \texttt{MigrateAsync} applies the six migrations in order. & \texttt{EnsureCreatedAsync} builds the model from
+  the entities. No migration history exists. \\
+Connection and retry & \texttt{ConnectionStrings:chess}. \texttt{EnableRetryOnFailure(10, 30 s)} and a 60 s
+  command timeout. & Database name \texttt{Database:InMemoryName}, default \texttt{chess-arena}. \\
+Models column & \texttt{jsonb}. & A string, through the same converter. \\
+Constraints & Foreign keys (\texttt{RESTRICT}, \texttt{CASCADE}) and unique indexes are enforced. & Only keys are
+  checked. Foreign keys and unique indexes are not enforced. \\
+Query translation & Every query must translate to SQL. The order must come before the projection
+  (lesson 78). & Queries run in memory, so a query that PostgreSQL cannot translate still passes. \\
+\bottomrule
+\end{tabularx}
+\caption{Where the provider changes behaviour. The core code is the same for both.}
+\end{table}
+
+\finding{Consequence.} A test on InMemory does not show that a query translates or that a migration
+matches the model. The core's rating queries are therefore checked with \texttt{ToQueryString} in
+\texttt{PostgresTranslationTests}, and the CI job \texttt{postgres} runs the full read path against a
+real server.
+
+\subsection{Tests}
+\label{sec:core-tests}
+
+The table maps each rule in this chapter to the test that checks it. Tests with the InMemory
+provider need no server. The PostgreSQL tests in \repopath{tests/Chess.Api.Tests/Postgres} run only
+when \texttt{ARENA\_TEST\_POSTGRES} holds a connection string.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.6cm}X@{}}
+\toprule
+Rule & Test class in \repopath{tests/Chess.Api.Tests} (facts checked) \\
+\midrule
+Rows match events; a random game reaches a terminal state & \texttt{Games/GameRunnerTests} (random game, rows against events) \\
+Forfeit kept with its attempts and earlier moves & \texttt{Games/GameRunnerTests} (no legal move; forfeit mid-game) \\
+Abort while queued, running and at the finish & \texttt{Games/GameRunnerTests} (three facts) \\
+Concurrency cap; one slot per game & \texttt{Games/GameRunnerTests} (cap; enqueue twice plays once) \\
+Failure isolated to its game & \texttt{Games/GameRunnerTests} (failed game aborted; worker continues) \\
+Requeue after restart, oldest first; only unowned games & \texttt{Games/GameRunnerTests} (queued games left by a restart);
+  \texttt{Games/GameRunnerRestartTests} (a game nobody owns) \\
+Unsaved ply does not stop the game being closed & \texttt{Games/GameFinishingTests} \\
+Adjudication at MaxPlies; engine failure falls back to material & \texttt{Games/GameRunnerTests} (Stockfish verdict; material
+  only); \texttt{Games/GameFinishingTests} (engine throws) \\
+Termination words and verdict thresholds & \texttt{Games/GameTerminationTests} (twelve facts) \\
+Budget end & \texttt{Games/GameBudgetTests} (three facts) \\
+Retry, timeout, exception and cancellation within a move & \texttt{Players/LlmChessPlayerTests} (eight facts) \\
+Rejection kinds and reason text & \texttt{Players/RejectionReasonTests} (seven facts) \\
+Gateway error ends a game unrated; timeout stays a forfeit; cooldown & \texttt{Games/TechnicalFailureTests} (eight facts) \\
+Event fan-out per game; finish ends subscriptions & \texttt{Games/InMemoryGameEventStreamTests} (six facts) \\
+Sweep closes only started or owned games, once & \texttt{Persistence/InterruptedGameSweepTests} (three facts) \\
+Endpoints: create, 503, PGN 409, DELETE, paging, 404 & \texttt{Endpoints/GameEndpointsTests} \\
+Stream: every ply in order; one \texttt{GameFinished}; ping while quiet & \texttt{Endpoints/GameEndpointsTests} \\
+Rated games and move statistics & \texttt{Ratings/RatedGameLoaderTests} (six facts);
+  \texttt{Ratings/PostgresTranslationTests} (five facts) \\
+Snapshot batches, restart and cursor & \texttt{Results/RatingSnapshotWriterTests} (four facts) \\
+Migrations apply; every read answers on PostgreSQL & \texttt{Postgres/PostgresApiTests} (two facts; needs \texttt{ARENA\_TEST\_POSTGRES}) \\
+\bottomrule
+\end{tabularx}
+\caption{Tests for the core rules. Method names are in the files named here.}
+\end{table}
+
+\subsection{Discrepancies and open points}
+\label{sec:core-discrepancies}
+
+\begin{enumerate}[leftmargin=*]
+  \item \finding{Corrective attempts.} 03 section 7 says a failed reply gets ``one corrective
+    follow-up''. The code gives up to \texttt{MaxAttemptsPerMove} attempts, each failed reply followed by a
+    corrective prompt, and \repopath{docs/CONFIGURATION.md} documents the same default of 3. This chapter
+    follows the code.
+  \item \finding{Timeout key.} 03 section 10.3 names \texttt{Players:\allowbreak MoveTimeoutSeconds}. The code binds
+    \texttt{Arena:\allowbreak MoveTimeoutSeconds} in \repopath{src/Chess.Api/Players}, as does
+    \repopath{docs/CONFIGURATION.md}.
+  \item \finding{Live attempts.} 03 section 10 says each attempt is published so the log can show it at
+    once. The code publishes them when the move is decided (section~\ref{sec:core-endpoints}).
+  \item \finding{Failed end save.} When the end of a game cannot be saved, the row stays \texttt{running}
+    until the next start's sweep, and \texttt{GameFinished} is still published. This is not described in
+    the runner's summary, which mentions only a host stop.
+  \item \finding{Two rated predicates.} \texttt{RatedGameLoader} and \texttt{ResultsGames.RatedDecided} use
+    different filters (section~\ref{sec:core-ratings}). They agree on rows the runner writes. A future
+    writer that sets a result without a finish time would make them disagree.
+  \item \finding{Enqueue after insert.} A POST that is cancelled between saving the row and enqueueing it
+    leaves a queued row. The next start requeues it, so the game is played later, not lost.
+\end{enumerate}
