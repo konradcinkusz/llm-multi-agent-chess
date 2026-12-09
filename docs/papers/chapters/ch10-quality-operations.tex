@@ -1,4 +1,415 @@
 \section{Quality, testing, and operations}
 \label{chap:quality-operations}
 
-This chapter is maintained on the quality-and-operations documentation branch.
+This chapter explains how the arena is verified and operated: the test pyramid, the exact commands that run each layer, the
+continuous integration (CI) job matrix, the architecture guards, the conditions under which a test is skipped, the browser
+journeys, secret scanning, onboarding on a new machine, troubleshooting, and the release and publishing checks. Every
+command shown is copied from the file that runs it. Where the repository does not back a claim, the chapter says so in
+Section~\ref{sec:q-gaps} instead of stating it as fact.
+
+\subsection{Test pyramid}
+\label{sec:q-pyramid}
+
+The suite is shaped like a pyramid. The base is large and fast: pure unit tests of the rules, the rating mathematics, the
+gateway and the reporter, plus in-process tests of the API and the web app. The middle is a small set of real-database
+tests. The top is deliberately thin: six browser journeys, and live checks that only the owner runs, because each one
+spends AI credits or reads a live account. Totals are not written anywhere in the repository, because
+\repopath{docs/TESTING.md} records that they go stale with every pull request. Read the \texttt{Passed!} or
+\texttt{Failed!} line of each project instead.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}l X X@{}}
+\toprule
+Layer & Projects and what they prove & Where it runs \\
+\midrule
+Unit &
+\repopath{tests/Chess.Engine.Tests}, \repopath{tests/Chess.Rating.Tests}, \repopath{tests/Chess.Llm.Tests} and
+\repopath{tests/Chess.Reporter.Tests}: legal moves and status, FEN and SAN, the Bradley-Terry fit and RQC, the gateway
+contract and the report poster. No network, no Copilot login. &
+\texttt{build and test} job on every pull request. \\
+\addlinespace
+In-process integration &
+\repopath{tests/Chess.Api.Tests} (the API hosted in process, the InMemory provider and \texttt{FakeLlmGateway}, the
+results archive, the origin guard, the offline evals) and \repopath{tests/Chess.Web.Tests} (bUnit components, the static
+site export, the web app's origin guard). &
+\texttt{build and test} job. The site and archive subsets also run in \texttt{publish-site}. \\
+\addlinespace
+Real database &
+\repopath{tests/Chess.Api.Tests/Postgres}: the app on a real PostgreSQL server. Migrations apply, a game, a tournament and a
+benchmark are played to their end, every read endpoint answers 200, and the broadcast planner and the request queue run
+their PostgreSQL paths. &
+\texttt{postgres} job only. Skipped everywhere else. \\
+\addlinespace
+Browser journeys &
+\repopath{tests/Chess.E2E}: six Playwright journeys in Chromium, against the AppHost on the fake profile. &
+\texttt{e2e} job. Locally, only when a Chromium is available. \\
+\addlinespace
+Live checks &
+\repopath{scripts/smoke-copilot.sh} (one game against a real model), \repopath{scripts/youtube-smoke.sh} (the owner's live
+chat), \repopath{scripts/benchmark.sh} (a benchmark on a running arena) and \repopath{scripts/broadcast-smoke.sh} (a
+one-hour broadcast on the fake profile). &
+Run by the owner. Not in CI. The first three refuse to run under CI. \\
+\bottomrule
+\end{tabularx}
+\caption{The layers of the test pyramid, bottom to top.}
+\label{tab:q-pyramid}
+\end{table}
+
+The offline AI evals sit in the unit run. \repopath{tests/Chess.Api.Tests/Evals} holds 30 scripted positions: 15 in which
+the first reply is accepted, 10 in which the model recovers after an illegal reply, and 5 in which the side forfeits. They
+replay scripted replies through the fake gateway, so they test the move-acceptance pipeline and never a model.
+
+\subsection{Exact commands}
+\label{sec:q-commands}
+
+The commands below are the ones the repository documents and runs. The .NET commands assume the SDK pinned in
+\repopath{global.json} (11.0.100, \texttt{rollForward} \texttt{latestFeature}). Commands that need a secret or a server
+show a placeholder in angle brackets, and no real value belongs in a file.
+
+\paragraph{Build and the full run.}
+\begin{verbatim}
+dotnet build Chess.sln -warnaserror
+dotnet test Chess.sln
+\end{verbatim}
+The full run includes the six browser journeys, so it needs a Chromium.
+
+\paragraph{Unit tests only (the CI \texttt{build and test} job).}
+\begin{verbatim}
+dotnet test Chess.sln --no-build --filter "FullyQualifiedName!~Chess.E2E"
+\end{verbatim}
+
+\paragraph{Browser journeys only.}
+\begin{verbatim}
+E2E_CHROMIUM_PATH=/path/to/chromium dotnet test tests/Chess.E2E
+pwsh tests/Chess.E2E/bin/Debug/net10.0/playwright.ps1 install chromium
+\end{verbatim}
+The second line installs the Playwright build of Chromium once. CI runs the same script with \texttt{--with-deps} to add the
+system libraries.
+
+\paragraph{Offline evals only.}
+\begin{verbatim}
+dotnet test tests/Chess.Api.Tests --filter "FullyQualifiedName~Chess.Api.Tests.Evals"
+\end{verbatim}
+
+\paragraph{PostgreSQL tests and the model check.}
+{\footnotesize\begin{verbatim}
+ARENA_TEST_POSTGRES='Host=localhost;Port=5432;Username=postgres;Password=<password>;Database=postgres' \
+  dotnet test tests/Chess.Api.Tests --filter "FullyQualifiedName~Chess.Api.Tests.Postgres"
+dotnet tool restore
+dotnet ef migrations has-pending-model-changes --project src/Chess.Api
+\end{verbatim}}
+The model check fails when an entity or \texttt{ArenaDbContext} changed without a migration. It must pass before a change
+is merged.
+
+\paragraph{Results archive check (run by a contributor before a results pull request).}
+\begin{verbatim}
+dotnet test tests/Chess.Api.Tests --filter ResultsArchiveTests
+\end{verbatim}
+
+\paragraph{Local run.}
+\begin{verbatim}
+dotnet run --project src/Chess.AppHost --launch-profile fake
+dotnet run --project src/Chess.AppHost
+\end{verbatim}
+The first needs no Docker and no Copilot login. The second needs Docker and, for LLM players, a logged-in Copilot CLI.
+
+\paragraph{Papers and secrets.}
+\begin{verbatim}
+node scripts/check-papers.mjs
+./scripts/build-papers.sh
+gitleaks detect --source . --config .gitleaks.toml \
+  --log-opts="HEAD" --redact --no-banner --verbose
+\end{verbatim}
+
+\paragraph{Owner-run scripts.} Each script documents its usage and exit statuses in its header. \texttt{benchmark.sh} and
+\texttt{youtube-smoke.sh} refuse to run when \texttt{CI} or \texttt{GITHUB\_ACTIONS} is set. \texttt{smoke-copilot.sh} refuses
+only when \texttt{CI} is set. \texttt{broadcast-smoke.sh} and \texttt{dev-setup.sh} do not check for CI.
+\begin{verbatim}
+scripts/dev-setup.sh
+scripts/setup-hooks.sh
+scripts/smoke-copilot.sh <model-id>
+scripts/benchmark.sh
+scripts/youtube-smoke.sh
+scripts/broadcast-smoke.sh
+\end{verbatim}
+
+\subsection{CI job matrix}
+\label{sec:q-ci}
+
+\repopath{.github/workflows/ci.yml} runs on every pull request and on every push to \texttt{main}. A newer push cancels an
+older run of the same pull request; a run on \texttt{main} always completes. Every job runs on \texttt{ubuntu-latest} with
+one SDK pin. The workflow has no OS or SDK matrix, which Section~\ref{sec:q-gaps} lists as a gap. The workflow sets
+\texttt{CopilotSkipCliDownload=true}, so no job downloads the roughly 89 MB Copilot CLI bundle, and no CI job starts the
+Copilot client.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{\texttt{build and test} (30 min).} \texttt{dotnet build Chess.sln -warnaserror}, then the unit run. Build with
+warnings as errors. Stockfish is installed by \texttt{apt}, \texttt{STOCKFISH\_\allowbreak{}PATH} is set to
+\texttt{/usr/games/stockfish}. The \texttt{Chess.E2E} filter excludes the browser journeys. Results are uploaded as TRX.
+\item \textbf{\texttt{secrets} (10 min).} gitleaks 8.21.2. The downloaded archive is checked against a pinned SHA-256 before
+extraction. The scan covers commits reachable from \texttt{HEAD} only.
+\item \textbf{\texttt{kernel-size} (5 min).} A line count. \repopath{src/Chess.ServiceDefaults} holds at most 400 lines of
+\texttt{.cs}, excluding \texttt{bin} and \texttt{obj}.
+\item \textbf{\texttt{contracts} (5 min).} Two \texttt{grep} checks. Only \repopath{src/Chess.Llm/Chess.Llm.csproj} references
+\texttt{GitHub.Copilot.SDK}, and no code outside Chess.Llm and its tests uses a \texttt{GitHub.Copilot} namespace.
+\item \textbf{\texttt{solution} (10 min).} \texttt{dotnet sln list} and a grep. Every project under \texttt{src} and \texttt{tests}
+is in \repopath{Chess.sln}. Every web project is named in \repopath{src/Chess.AppHost/AppHost.cs}.
+\item \textbf{\texttt{e2e} (30 min).} Playwright install, then the journeys. Builds \repopath{tests/Chess.E2E} with warnings as
+errors, installs Chromium with \texttt{--with-deps}, and runs all six journeys without a filter.
+\item \textbf{\texttt{postgres} (20 min).} The \texttt{postgres:17} service, the model check, then the tests. Runs the model check,
+builds \repopath{tests/Chess.Api.Tests} with warnings as errors, and runs the \texttt{Chess.Api.Tests.\allowbreak{}Postgres} filter with
+\texttt{ARENA\_TEST\_POSTGRES} set. The password is a throw-away value for the service container only.
+\end{itemize}
+
+Each of the seven jobs is a separate check on a pull request.
+
+Three further workflows run outside \texttt{ci.yml}. \repopath{.github/workflows/build-documentation-pdf.yml} runs on a pull
+request that touches \repopath{docs/papers}, the build script, the checker or itself, and on demand. It is not one of the
+seven jobs, and \repopath{docs/TESTING.md} does not list it. The other two run on pushes to \texttt{main} and on demand, and
+are described in Section~\ref{sec:q-release}.
+
+\subsection{Architecture guards}
+\label{sec:q-guards}
+
+The architecture rules in \repopath{CLAUDE.md} are enforced in three ways: a CI grep or count, a test that reads the
+compiled assembly or the public surface, or a review finding. Each guard below names its mechanism. Its limit is the part a
+reviewer must still check by reading the change.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{The Copilot SDK types never leave \repopath{src/Chess.Llm}.} Enforced by the \texttt{contracts} job, and by
+\texttt{PublicSurfaceTests} in \repopath{tests/Chess.Llm.Tests}, which checks every exported member by reflection. A
+self-test, \texttt{TheDetectorDoesFlagCopilotTypes}, proves the detector would catch a leak. Limit: the grep reads only
+\texttt{.csproj} files and namespaces, and reflection reads only exported and family members.
+\item \textbf{The kernel carries no domain.} \repopath{src/Chess.ServiceDefaults} stays at most 400 lines. Enforced by the
+\texttt{kernel-size} job. \repopath{tests/Chess.Api.Tests/KernelArchitectureTests.cs} checks the compiled kernel: no
+\texttt{DbContext}, no type outside the \texttt{Chess.ServiceDefaults} namespace, no Entity Framework reference, and no
+other \texttt{Chess.} assembly reference. Limit: the line count is a size guard, not a design check.
+\item \textbf{Every project is in the solution, and every web project is in the AppHost.} Enforced by the \texttt{solution}
+job. Limit: it checks presence by name, not what a project does.
+\item \textbf{A foreign site cannot drive the API or the web app.} Enforced by the \texttt{OriginGuardTests} in the Chess.Api.Tests
+and Chess.Web.Tests projects, which refuse a foreign \texttt{Origin} or
+\texttt{Sec-Fetch-Site: cross-site}. Limit: they cover the paths the tests call, so a new endpoint needs its own check.
+\item \textbf{The public site has no script and no Blazor reference.} Enforced by the \texttt{SiteExportTests} check named
+``no page has a script or a Blazor reference'' in \repopath{tests/Chess.Web.Tests/Site}, and by a grep in the \texttt{build}
+job of \repopath{publish-site.yml}. Limit: it checks the exported pages only.
+\item \textbf{The entity model matches the migrations.} Enforced by the \texttt{postgres} job, through
+\texttt{dotnet ef migrations has-pending-model-changes}. Limit: it needs a real server, and it does not run locally unless
+\texttt{ARENA\_TEST\_POSTGRES} is set.
+\item \textbf{Results archive files replay legally.} Enforced by \texttt{ResultsArchiveTests} in
+the archive tests of Chess.Api.Tests, which run in \texttt{build and test} and in \texttt{publish-site}. Limit:
+it proves legality and the stated result, and it cannot prove which model played (see \repopath{CONTRIBUTING.md}).
+\item \textbf{Only safe HTTP methods are retried.} Set by \repopath{src/Chess.ServiceDefaults/Extensions.cs}, which calls
+\texttt{DisableForUnsafeHttpMethods()}. Enforced by \texttt{ArenaApiClientResilienceTests} in
+\repopath{tests/Chess.Web.Tests}: a failing GET is attempted four times, and a failing POST or DELETE once. Limit: it
+covers the web app's client only.
+\item \textbf{\texttt{Chess.Rating} is pure: no I/O, clock or EF, and no cost input.} A review finding. Its project file
+(\repopath{src/Chess.Rating/Chess.Rating.csproj}) references no project. No CI guard checks the rule.
+\end{itemize}
+
+\subsection{PostgreSQL and Stockfish conditions}
+\label{sec:q-conditional}
+
+Two groups of tests depend on external software. Each one is skipped, not failed, when its condition is absent. A skipped test
+is not a pass, and the run must be read per project to tell the two apart.
+
+\paragraph{PostgreSQL.} The attribute \texttt{PostgresFact} in \repopath{tests/Chess.Api.Tests/Postgres} runs a test only
+when the environment variable \texttt{ARENA\_TEST\_POSTGRES} is not blank. Otherwise the test is skipped with the message
+\texttt{Set ARENA\_TEST\_POSTGRES to a PostgreSQL connection string to run this test (see docs/TESTING.md).} Each test
+creates its own database named \texttt{arena\_test\_} followed by a GUID, and drops it on dispose. So the connection
+string's role must be allowed to create databases. The CI job runs against \texttt{postgres:17}. Locally the tests are
+skipped unless you start a server and set the variable.
+
+\paragraph{Stockfish.} The attribute \texttt{StockfishFact} in \repopath{tests/Chess.Api.Tests/Analysis} runs a test only
+when \texttt{STOCKFISH\_PATH} is not blank. Otherwise the message is \texttt{Set STOCKFISH\_PATH to a Stockfish binary to run
+this test.} \repopath{tests/Chess.Api.Tests/Analysis/StockfishIntegrationTests.cs} holds five such tests. The product resolves
+the binary in \repopath{src/Chess.Analysis} by \texttt{StockfishLocator}: an explicit \texttt{Analysis:StockfishPath} is used
+as given and never falls back to \texttt{PATH}; with no configured path, the first \texttt{stockfish} on \texttt{PATH} is
+used. A missing binary makes the \texttt{stockfish} health check Healthy with ``absent'', and move quality is simply
+disabled. The \texttt{build and test} job installs Stockfish, so these tests run in CI. A comment in
+\repopath{.github/workflows/ci.yml} still says ``the three real-Stockfish tests'', which is out of date.
+
+\subsection{Playwright and the browser journeys}
+\label{sec:q-e2e}
+
+The six journeys in \repopath{tests/Chess.E2E} are \texttt{LiveGameJourney} (a live game), \texttt{ReplayJourney} (replay),
+\texttt{ResultsJourney} (the results page and its big picture), \texttt{TournamentJourney} (a round-robin tournament),
+\texttt{BenchmarkJourney} (a small benchmark to its report) and \texttt{RequestJourney} (a simulated viewer request
+shown on the stage). They run against the AppHost on the fake profile, so no model is called and no Copilot login is needed.
+
+\repopath{tests/Chess.E2E/ArenaFixture.cs} starts the AppHost with \texttt{--ARENA\_\allowbreak{}FAKE=1} and sets \texttt{Arena\_\_\allowbreak{}MaxPlies}
+to the fixture's \texttt{MaxPlies} constant, which the child API inherits. It launches Chromium before it starts the host, and it resolves the browser
+in a fixed order: \texttt{E2E\_CHROMIUM\_PATH} when set, otherwise the Playwright cache. It never downloads a browser. When
+neither holds one, the run fails with the install command. The journeys run in the \texttt{e2e} job, and they are excluded
+from the \texttt{build and test} job by filter, so the unit job needs no browser.
+
+\subsection{Secret scanning}
+\label{sec:q-secrets}
+
+Secret scanning uses gitleaks 8.21.2 in three places.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{CI.} The \texttt{secrets} job downloads the pinned release and checks its SHA-256 before it extracts the
+binary. It runs \texttt{gitleaks detect} with \texttt{--config .gitleaks.toml}, \texttt{--redact}, and
+\texttt{--log-opts="HEAD"}. The last option restricts the scan to commits reachable from the checked-out revision, so an
+unmerged branch cannot fail unrelated pull requests. The job's display name says ``full history'', but the command does
+not scan other branches. The name is misleading and is listed in Section~\ref{sec:q-gaps}.
+\item \textbf{Configuration.} \repopath{.gitleaks.toml} extends the default ruleset and has no allowlist. Any allowlist
+entry needs a written reason beside it.
+\item \textbf{Locally.} \repopath{scripts/setup-hooks.sh} installs a \texttt{pre-commit} hook that runs
+\texttt{gitleaks protect --staged}. It refuses to run unless gitleaks is on \texttt{PATH} at version 8.21.2, and it refuses
+to overwrite a hook it did not install. \repopath{.pre-commit-config.yaml} is the alternative for the pre-commit framework,
+pinned to the same version.
+\end{itemize}
+
+The repository rule is that no secret lives in a file (see \repopath{CLAUDE.md}). Copilot and PostgreSQL values are AppHost secret parameters, and the CI database password
+belongs to a service container that is discarded after the job.
+
+\subsection{Local and onboarding behaviour}
+\label{sec:q-local}
+
+\repopath{scripts/dev-setup.sh} reports what is installed and never installs anything. It exits 1 only when the .NET 11
+SDK is missing. Docker, the Copilot CLI, Stockfish and gitleaks are reported as missing or present, and of these, only the
+.NET SDK is needed for the fake profile. The two profiles differ as follows.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}l X X@{}}
+\toprule
+Aspect & Fake profile (\texttt{--launch-profile fake}) & Default profile \\
+\midrule
+Docker & Not needed. & Needed: the AppHost starts PostgreSQL with the data volume \texttt{chess-arena-pg}, unless
+\texttt{ConnectionStrings:chess} is set. \\
+\addlinespace
+LLM players & The fake gateway (\texttt{Llm\_\_Provider=Fake}). & Copilot, using the login on this machine or the optional
+\texttt{copilot-github-token} parameter. \\
+\addlinespace
+Store & InMemory. Nothing is kept after the app stops. & PostgreSQL. Games are kept. \\
+\addlinespace
+Requests & Mock mode, with the fake models on the menu. & The mode is not overridden, and \texttt{RequireApiKeyModels} stays on (its default). \\
+\addlinespace
+Reporter & Never started. & Started only when \texttt{Reporter:Issue} is set. \\
+\bottomrule
+\end{tabularx}
+\caption{The fake and default profiles, as \texttt{src/Chess.AppHost/AppHost.cs} configures them.}
+\label{tab:q-profiles}
+\end{table}
+
+The web app listens on port 5070 and the API on 5080; the API binds to 127.0.0.1. The AppHost dashboard address comes from
+\repopath{src/Chess.AppHost/Properties/launchSettings.json}. The API answers \texttt{/api/status} with the gateway state
+(\texttt{Ready}, \texttt{Fake}, \texttt{NotAuthenticated} or \texttt{Unavailable}). A missing Copilot login is reported as
+Degraded, and the rest of the app keeps running.
+
+The .NET SDK pin is strict. \repopath{global.json} asks for 11.0.100 with \texttt{latestFeature} roll-forward, so a .NET 10
+SDK does not satisfy it, and a build on that SDK stops at SDK resolution, before it compiles anything. The projects target \texttt{net10.0}
+(\repopath{Directory.Build.props}).
+
+\subsection{Troubleshooting}
+\label{sec:q-trouble}
+
+The table lists the symptoms that the repository's own messages and checks produce. For the \texttt{/health} states, see
+\repopath{docs/TROUBLESHOOTING.md}.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}X X@{}}
+\toprule
+Symptom and where it appears & Cause and action \\
+\midrule
+A PostgreSQL or Stockfish test shows Skipped & The variable is not set. This is expected locally. Set it to run the test. Skipped is not Passed. \\
+\addlinespace
+\texttt{Chromium could not be launched for the browser journeys} & No Chromium at the path or in the Playwright cache. Run the \texttt{playwright.ps1 install chromium} command, or set \texttt{E2E\_CHROMIUM\_PATH}. \\
+\addlinespace
+\texttt{has-pending-model-changes} fails & An entity or \texttt{ArenaDbContext} changed without a migration. Add the migration in the same change. \\
+\addlinespace
+A PostgreSQL test cannot create its database & The role in \texttt{ARENA\_TEST\_POSTGRES} may not create databases. Use a role that may. \\
+\addlinespace
+\texttt{dotnet build} cannot find a matching SDK & The .NET 11 SDK is not installed, or only .NET 10 is. Install .NET 11. \texttt{scripts/dev-setup.sh} reports this. \\
+\addlinespace
+\texttt{check-papers}: the house preamble no longer matches its digest & \repopath{docs/papers/house-preamble.tex} was edited. If the edit was deliberate, propose it upstream and update the digest in the same change. Otherwise restore the file. \\
+\addlinespace
+\texttt{check-papers}: a document does not define \texttt{\textbackslash headerleft} (and the others) before the \texttt{\textbackslash input} & The contract of the house preamble is not met. Define the four commands before the \texttt{\textbackslash input}. \\
+\addlinespace
+\texttt{build-papers.sh}: ``pdflatex is required'' & TeX Live is not installed. The CI job installs \texttt{texlive-latex-base} and \texttt{texlive-latex-extra}. \\
+\addlinespace
+\texttt{setup-hooks.sh} refuses & gitleaks is missing or is not 8.21.2, or a different \texttt{pre-commit} hook exists. Install the pinned version, or remove the foreign hook by hand. The script never overwrites it. \\
+\addlinespace
+A script prints ``refusing to run under CI'' & \texttt{CI} is set (for \texttt{benchmark.sh} and \texttt{youtube-smoke.sh}, also \texttt{GITHUB\_ACTIONS}). These scripts spend credits or read a live account, so run them as the owner, on a machine. \\
+\addlinespace
+\texttt{/health} or \texttt{/api/status} shows Stockfish Degraded & The configured binary did not answer the UCI handshake. Correct \texttt{Analysis:StockfishPath}. \\
+\addlinespace
+Stockfish is Absent although it is on \texttt{PATH} & An explicit \texttt{Analysis:StockfishPath} is set and does not name a file. Correct it or unset it. \\
+\addlinespace
+\texttt{copilot} reports NotAuthenticated & The Copilot CLI is not logged in. Run \texttt{copilot}, log in, and restart the AppHost. \\
+\addlinespace
+403 \texttt{Cross-origin request rejected} or \texttt{Host rejected} & A foreign page or an unexpected host name reached the app. Open the arena at \texttt{localhost}. Add your own origin to \texttt{Arena:AllowedOrigins} only if you need one. \\
+\bottomrule
+\end{tabularx}
+\caption{Symptoms, causes and actions.}
+\label{tab:q-trouble}
+\end{table}
+
+\subsection{Release and publishing checks}
+\label{sec:q-release}
+
+There is no release workflow. The repository has no job that tags a version or publishes a package. What it publishes is the
+public results site and the documentation PDF, and each has its own checks.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{\repopath{publish-site.yml}.} Runs on a push to \texttt{main} that changes the archive, the site code or the
+shared projects it renders (path filter), and on demand. Builds \texttt{src/Chess.Api} and \texttt{src/Chess.Web} with
+warnings as errors. Runs the site and archive tests. Starts the API on the fake LLM and the InMemory store, imports
+\texttt{results/}, and waits up to 30 minutes for the state \texttt{done}. Checks that the rating history has the games.
+Exports the site. Fails if any page has a \texttt{<script} element, or if the export is at or above 966367641 bytes (90\% of
+the 1 GiB Pages limit). Only a build that passes these checks uploads the Pages artifact, and the \texttt{deploy} job
+publishes it.
+\item \textbf{\repopath{deploy-pages.yml}.} Runs on a push to \texttt{main} that changes \texttt{docs/index.html} or
+\texttt{docs/assets}, and on demand. Assembles the one-page description into a folder that holds only the page and its SVG
+assets, and checks that the HTML file is non-empty and contains an html element. It deploys nothing.
+\item \textbf{\repopath{build-documentation-pdf.yml}.} Runs on a pull request that touches the papers, the build script or the
+checker, and on demand. Runs \texttt{check-papers.mjs}, then \texttt{build-papers.sh} (two \texttt{pdflatex} passes), and
+uploads \texttt{llm-chess-arena.pdf} as an artifact. An empty upload fails the job.
+\end{itemize}
+
+The public URL is served only after one manual step: in the repository settings, Pages must use \emph{GitHub Actions} as
+its source. Until then the \texttt{deploy} job fails, which \repopath{publish-site.yml} records in a comment. The in-app
+``Publish'' action writes to a \texttt{gh-pages} branch. That is an advanced option for the owner's own database, and it
+does not serve the public URL.
+
+\subsection{Manual gaps and open findings}
+\label{sec:q-gaps}
+
+The items below are either not covered by any automated check, or the repository describes them differently from what the
+code does. Each one is stated as observed, without a fix.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{A real model is never exercised in CI.} The Copilot client never starts in CI, because the CLI download is
+skipped. Only \repopath{scripts/smoke-copilot.sh} plays a game against a model, and it is run by the owner.
+\item \textbf{The live services are never exercised in CI.} The YouTube intake, the benchmark against a running arena and the
+24-hour broadcast runbook are not checked by any CI job. The one-hour fake-profile check \repopath{scripts/broadcast-smoke.sh}
+is not run by CI.
+\item \textbf{The Stockfish count in CI is stale.} The comment in \repopath{ci.yml} says ``three'' real-Stockfish tests, and
+\repopath{tests/Chess.Api.Tests/Analysis/StockfishIntegrationTests.cs} holds five.
+\item \textbf{The secret-scan name overstates its scope.} The job is named ``full history'', but it scans only commits
+reachable from \texttt{HEAD}, as its own comment explains.
+\item \textbf{\repopath{docs/TESTING.md} does not list the documentation PDF workflow.} That workflow is separate from the seven CI
+jobs, and it runs on pull requests that touch the papers.
+\item \textbf{No coverage is measured.} The package set in \repopath{Directory.Packages.props} has no coverage tool, and no
+job reports coverage.
+\item \textbf{No OS or SDK matrix.} Every job runs one SDK pin on \texttt{ubuntu-latest}. macOS and Windows are not tested
+in CI, although \repopath{scripts/benchmark.ps1} exists for Windows and no job runs it.
+\item \textbf{The rating purity rule has no CI guard.} It rests on the project references and on review.
+\item \textbf{The journeys run only on the fake profile.} Stockfish is not installed in the \texttt{e2e} job, and no
+journey uses PostgreSQL.
+\end{enumerate}
+
+\subsection{Verification of this chapter}
+\label{sec:q-verify}
+
+This chapter was checked against the files it cites. The commands listed in Section~\ref{sec:q-commands} are the ones the
+repository documents. The LaTeX builds with \texttt{./scripts/build-papers.sh}, which runs the house checker first.
+Whether each .NET command still passes is the job of CI, and the \texttt{build and test}, \texttt{e2e} and \texttt{postgres}
+jobs run them on every pull request.
