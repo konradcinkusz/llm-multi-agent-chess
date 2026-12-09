@@ -1,4 +1,478 @@
 \section{Architecture and runtime}
 \label{chap:architecture-runtime}
 
-This chapter is maintained on the architecture-and-runtime documentation branch.
+% Long identifiers and paths in this chapter cannot break at a space, so the chapter is set sloppy. Restored to fussy at the end.
+\sloppy
+
+\subsection{Scope and sources}
+\label{ch01:scope}
+
+This chapter explains how the arena is assembled at runtime: which processes exist, how they find each other, how they
+are configured, how they start and stop, what they do when a dependency is missing, and which rules hold at each
+boundary. It describes the code on the main line of the repository. Where a design record and the code differ, the code
+is stated and the difference is named. The primary sources are the composition roots,
+\repopath{src/Chess.AppHost/AppHost.cs}, \repopath{src/Chess.Api/Program.cs} and \repopath{src/Chess.Web/Program.cs}; the
+shared kernel in \repopath{src/Chess.ServiceDefaults}; the runtime services under \repopath{src/Chess.Api} and
+\repopath{src/Chess.Llm}; and the architecture records in \repopath{docs/architecture}.
+
+\finding{The arena is one API process that owns all game state, one web process that holds no game state, and a set of
+optional integrations whose absence degrades a feature without stopping either process.}
+
+\subsection{Process model}
+\label{ch01:processes}
+
+Table~\ref{tab:ch01-processes} lists every process the arena can run. Only the first three are needed for a game with
+random players. The Copilot runtime is needed for LLM players, and PostgreSQL is needed unless the fake profile runs.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{3.5cm}p{4.6cm}X@{}}
+\toprule
+\textbf{Process} & \textbf{Address and source} & \textbf{Role and dependencies} \\
+\midrule
+Chess.Web & Port 5070 (AppHost endpoint, \repopath{src/Chess.Web}) & Blazor Web App in interactive server rendering. Calls the API
+through the typed clients in \repopath{src/Chess.Web/Api}, addressed as \texttt{http://api} and resolved by service discovery.
+Its own health reports only the \texttt{self} check. Waits for the API resource in the AppHost. \\
+Chess.Api & \texttt{127.0.0.1:5080} (Kestrel in \repopath{src/Chess.Api/appsettings.json}; AppHost endpoint 5080, not proxied) &
+The only service. Owns games, tournaments, ratings, the broadcast runner, the request queue and the database. Every
+\texttt{/api} route is served here. \\
+PostgreSQL & Container with volume \texttt{chess-arena-pg} and database \texttt{chess}, or an existing server named by
+\texttt{ConnectionStrings:chess} & Only the API reads or writes it. The AppHost skips the container when the connection string is set. \\
+Copilot runtime & Started over stdio from \texttt{Copilot:CliPath}, or an already running runtime named by \texttt{Copilot:CliUrl} & Started by
+the SDK inside \texttt{Chess.Llm}. Its absence leaves the API running with LLM players unavailable. \\
+stockfish & External UCI binary, from \texttt{Analysis:StockfishPath} or \texttt{PATH} & Optional move-quality analysis. No package
+dependency. \\
+Chess.Reporter & Client only, no listener & Started by the AppHost only when \texttt{Reporter:Issue} is set and the profile is not
+\texttt{fake}. It reads the API and posts to GitHub through the \texttt{gh} command. \\
+\bottomrule
+\end{tabularx}
+\caption{The processes of the arena and what each depends on.}
+\label{tab:ch01-processes}
+\end{table}
+
+The data path is short. A browser talks only to the web process. The web process talks only to the API over HTTP. The
+API alone reaches the database, the Copilot runtime and Stockfish.
+
+\begin{verbatim}
+  browser
+     |  http://localhost:5070   (Blazor server circuit, static assets)
+     v
+  Chess.Web  ---- typed HttpClient, base http://api ----+
+                                                         |
+  Chess.Api  <-------------------------------------------+
+     |  http://127.0.0.1:5080, every route under /api
+     |-- PostgreSQL (or InMemory, fake profile)
+     |-- Copilot runtime (stdio via CliPath, or CliUrl) --> GitHub Copilot
+     `-- stockfish (optional, UCI over stdin and stdout)
+\end{verbatim}
+
+The API's SSE stream, \texttt{GET /api/games/\{id\}/events}, is read by the web process server-side, so the browser never
+opens a connection to the API. The API has no CORS configuration at all; the browser never calls it directly. Section~\ref{ch01:guard}
+explains what does refuse a foreign page that tries.
+
+\subsection{Project boundaries}
+\label{ch01:boundaries}
+
+The solution is split so that the rules of the arena are pure and the I/O lives at the edges. Table~\ref{tab:ch01-boundaries}
+gives each project's permitted references and packages, as they appear in the project files.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{3.5cm}p{4.2cm}p{4.2cm}X@{}}
+\toprule
+\textbf{Project} & \textbf{Project references} & \textbf{Package references} & \textbf{Purpose at runtime} \\
+\midrule
+Chess.Engine & none & none & Pure chess rules: FEN, SAN, legal moves, status, PGN. \\
+Chess.Rating & none & none & Pure rating mathematics. No I/O, clock or EF Core. \\
+Chess.Llm & none & \texttt{GitHub.Copilot.SDK} & The only project that references the SDK. \\
+Chess.Analysis & Chess.Engine & none & UCI analysis by an external binary, behind \texttt{IMoveQualityAnalyzer}. \\
+Chess.ServiceDefaults & none & OpenTelemetry, service discovery, HTTP resilience & Shared kernel with no domain code. \\
+Chess.Api & ServiceDefaults, Engine, Llm, Analysis, Rating & EF Core, Npgsql, InMemory provider, EF Core design (tooling) & The one service. \\
+Chess.Web & ServiceDefaults & none beyond the ASP.NET Core shared framework & UI only. Its DTOs are its own copies of the API's. \\
+Chess.Reporter & none & none beyond the shared framework & Separate process that talks to the API over HTTP. \\
+Chess.AppHost & none (projects are added by path) & Aspire hosting packages & Composition root for the development run. \\
+\bottomrule
+\end{tabularx}
+\caption{Permitted project edges and the packages each project may carry.}
+\label{tab:ch01-boundaries}
+\end{table}
+
+Three rules are enforced outside the table. Continuous integration fails if \texttt{GitHub.Copilot.SDK} is referenced by
+any project other than \texttt{Chess.Llm}, and a reflection test (\repopath{tests/Chess.Llm.Tests/PublicSurfaceTests.cs})
+checks that no SDK type appears on the public surface of \texttt{Chess.Llm}. The kernel guard fails the build when the C\#
+source of \texttt{Chess.ServiceDefaults} exceeds 400 lines. A solution job checks that every project is in \texttt{Chess.sln}
+and that every web project is registered in the AppHost. These guards keep the edges in the table true as the code changes.
+
+\subsection{Composition and startup order}
+\label{ch01:composition}
+
+\paragraph{The AppHost.} For the development run, \repopath{src/Chess.AppHost/AppHost.cs} is the single composition root.
+It declares, in order:
+
+\begin{enumerate}[leftmargin=1.6em, itemsep=0.2em]
+  \item The \texttt{api} resource on port 5080, with the health path \texttt{/health}.
+  \item Custom models. Plain fields are forwarded as environment variables. Each API key is a secret parameter named
+        \texttt{custom-model-<id>-key}, never a value.
+  \item The YouTube intake mode, its three secret parameters when present, and the results archive folder.
+  \item The \texttt{web} resource on port 5070, with external endpoints, a reference to \texttt{api}, a wait for it,
+        and the health path \texttt{/health}.
+  \item One of two data paths. With \texttt{ARENA\_FAKE=1} (the \texttt{fake} launch profile), the API receives
+        \texttt{Llm\_\_Provider=Fake}, \texttt{Database\_\_Provider=InMemory} and a mock request menu, and no container
+        starts. Otherwise the API uses \texttt{ConnectionStrings:chess} if it is set, or a PostgreSQL container with a
+        generated password held as a secret parameter. An optional \texttt{copilot-github-token} parameter is passed as
+        \texttt{Copilot\_\_GitHubToken}.
+  \item The reporter, as above: it is not started on the fake profile.
+\end{enumerate}
+
+\paragraph{The API.} \repopath{src/Chess.Api/Program.cs} registers its services in this order. The order matters because
+each step's health checks, hosted services and options are read later by the next.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{4.3cm}X@{}}
+\toprule
+\textbf{Registration} & \textbf{What it adds} \\
+\midrule
+\texttt{AddServiceDefaults} & OpenTelemetry (logs, metrics, traces), the \texttt{self} check, the start-up integration log line,
+service discovery, the resilient HTTP client defaults and problem details. \\
+\texttt{AddArenaPersistence} & The database context factory for \texttt{Database:Provider}, the migration hosted service,
+the readiness state and the \texttt{database} check. \\
+\texttt{AddLlmGateway} & The \texttt{copilot} check, the \texttt{Arena} options (validated at start), and the gateway chosen by
+\texttt{Llm:Provider}. The Copilot gateway also starts its hosted service. \\
+\texttt{AddMoveQualityAnalysis} & The Stockfish analyzer, or the no-op analyzer when no binary is found, and the
+\texttt{stockfish} check. \\
+Feature registrations & Players, game runner, tournaments, ratings, results, catalog, Anthropic, attempts, quality pipeline,
+broadcast, reports, requests and YouTube intake. Their background workers wait for database readiness, as Section~\ref{ch01:lifecycle} describes. \\
+\bottomrule
+\end{tabularx}
+\caption{The API's registrations, in the order of its composition root.}
+\label{tab:ch01-api-registrations}
+\end{table}
+
+After \texttt{Build}, the API installs the origin guard (Section~\ref{ch01:guard}) and only then maps the health endpoints
+and the \texttt{/api} groups. The guard therefore runs ahead of every route, including the probes. The web process follows
+the same order: \texttt{UseOriginGuard}, \texttt{MapDefaultEndpoints}, and the Razor components.
+
+\subsection{Configuration}
+\label{ch01:configuration}
+
+Each process reads the usual .NET sources: \texttt{appsettings.json}, the environment-specific file, user secrets in
+development, environment variables and the command line. The AppHost forwards settings to the API as environment variables,
+with \texttt{:} written as \texttt{\_\_}. Table~\ref{tab:ch01-config} lists the keys that govern runtime behavior. Defaults
+are those in code unless a file is named.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{5.6cm}p{2.4cm}X@{}}
+\toprule
+\textbf{Key} & \textbf{Default} & \textbf{Effect} \\
+\midrule
+\texttt{Llm:Provider} & \texttt{Copilot} & \texttt{Copilot} or \texttt{Fake}. Any other value stops the host at registration. \\
+\texttt{Database:Provider} & \texttt{PostgreSQL} & \texttt{PostgreSQL} or \texttt{InMemory}. PostgreSQL needs \texttt{ConnectionStrings:chess}. \\
+\texttt{Database:InMemoryName} & \texttt{chess-arena} & Name of the in-memory store used by the fake profile and tests. \\
+\texttt{Arena:MaxConcurrentGames} & 2 & Game workers. Each LLM move is one Copilot request, so this caps cost. Broadcast runs outside it. \\
+\texttt{Arena:MaxAttemptsPerMove} & 3 & Illegal replies allowed per move. The side then forfeits. There is no fallback move. \\
+\texttt{Arena:MaxPlies} & 200 & A game reaching it is adjudicated. \\
+\texttt{Arena:MoveTimeoutSeconds} & 180 & A longer reply is a rejected attempt. \\
+\texttt{Arena:Cost:UsdPerAiCredit} & 0.01 & Must be a positive number, checked at start. Cost never enters the rating. \\
+\texttt{Arena:CustomModels} & empty & Validated at start. Keys live in secret parameters. \\
+\texttt{Arena:AllowedOrigins} & empty & Extra origins and hosts that the guard accepts, beyond the loopback names on the two ports. \\
+\texttt{Arena:WebPort}, \texttt{Arena:ApiPort} & 5070, 5080 & The ports the guard treats as the arena's own. \\
+\texttt{Analysis:StockfishPath} & empty & Empty means look for \texttt{stockfish} on \texttt{PATH}. \\
+\texttt{Analysis:Depth} & 12 & Search depth for move quality. \\
+\texttt{Copilot:CliUrl} & unset & A running runtime. It takes precedence over \texttt{CliPath}. \\
+\texttt{Copilot:CliPath} & unset & A Copilot CLI executable. Unset uses the runtime bundled with the SDK. \\
+\texttt{Copilot:StartupTimeout} & 30 s & Limit for starting, authenticating and listing models. \\
+\texttt{Copilot:GitHubToken} & unset & Optional token that replaces the logged-in user. Set from a secret parameter. \\
+\texttt{Reporter:Issue} & unset & Enables the reporter process. Absent means no reporter. \\
+\texttt{OTEL\_EXPORTER\_OTLP\_ENDPOINT} & unset & Enables the OTLP exporter. \\
+\bottomrule
+\end{tabularx}
+\caption{Runtime configuration keys that change behavior in this chapter.}
+\label{tab:ch01-config}
+\end{table}
+
+Configuration is checked at the earliest point that can catch it. An unknown \texttt{Llm:Provider} or
+\texttt{Database:Provider} throws during registration. The \texttt{Arena} section is bound and validated when the host
+starts (\texttt{ValidateOnStart}), so a bad custom-model entry stops startup with a message that names the entry and never
+echoes its base URL or key. The AppHost is stricter about keys. A plain \texttt{ApiKey} value under
+\texttt{Arena:CustomModels} stops the AppHost itself, and the message names the secret parameter to use instead. The
+configuration rules are pinned by \repopath{tests/Chess.Llm.Tests/ArenaOptionsTests.cs} and
+\repopath{tests/Chess.Api.Tests/AppHostCustomModelTests.cs}.
+
+Secrets never appear in a file. The Copilot token, the PostgreSQL password, each custom-model key and the YouTube
+credentials are AppHost secret parameters, and each reaches the API only as an environment variable at run time.
+
+The fake profile is a complete alternative configuration, not a flag. It sets the LLM and database providers, switches the
+request system to mock mode with \texttt{RequireApiKeyModels} off, and declares a fixed menu. It starts no container and no
+reporter. The end-to-end journeys run this profile, so they need neither a container nor a Copilot login; the unit tests
+use the fake gateway and the InMemory provider for the same reason.
+
+\subsection{Discovery and outbound calls}
+\label{ch01:discovery}
+
+The web process reaches the API through two typed clients, \texttt{ArenaApiClient} and \texttt{GameEventsClient}. Both use
+the base address \texttt{http://api}. Service discovery resolves that name to the \texttt{api} resource that the AppHost
+registered, so no port is hard-coded in the web process. Each client sets \texttt{HttpClient.Timeout} to infinite, so the 100-second default cannot cut a long SSE stream. The standard
+resilience handler owns all timing instead.
+
+The handler comes from \repopath{src/Chess.ServiceDefaults/Extensions.cs}, and it is attached once per client. Table~\ref{tab:ch01-resilience}
+gives its settings.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{5.8cm}p{2.2cm}X@{}}
+\toprule
+\textbf{Setting} & \textbf{Value} & \textbf{Meaning} \\
+\midrule
+\texttt{AttemptTimeout} & 60 s & A single try. Rating and results endpoints can take longer than the 10-second default. \\
+\texttt{TotalRequestTimeout} & 150 s & All tries together. \\
+\texttt{CircuitBreaker.SamplingDuration} & 120 s & The window the circuit breaker samples. \\
+\texttt{Retry} for unsafe methods & disabled & \texttt{DisableForUnsafeHttpMethods}. A POST that failed late is not repeated, so one click cannot create several tournaments, benchmarks or plans. \\
+\bottomrule
+\end{tabularx}
+\caption{Standard resilience settings applied to every HTTP client.}
+\label{tab:ch01-resilience}
+\end{table}
+
+Only safe requests are retried. A failed GET is retried inside the total budget. A failed POST or DELETE returns its error to
+the caller, which is why the web pages tell the user to check the list before pressing the button again. An open circuit
+or a timeout is a different failure from a network error and is handled as such by the web process (Section~\ref{ch01:failure}).
+
+\subsection{Health, probes and status}
+\label{ch01:health}
+
+Each process maps two endpoints (\repopath{src/Chess.ServiceDefaults/Extensions.cs}). \texttt{/health} reports every
+registered check as JSON: an overall \texttt{status}, the \texttt{totalDuration}, and for each check its \texttt{status},
+\texttt{description} and \texttt{duration}. \texttt{/alive} reports only checks tagged \texttt{live}, which is the
+\texttt{self} check, so it answers as long as the process serves requests. Probe paths are excluded from server traces.
+
+Table~\ref{tab:ch01-checks} gives the state of each check in the API. The web process registers only \texttt{self}.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{2.4cm}p{2.9cm}p{4.2cm}X@{}}
+\toprule
+\textbf{Check} & \textbf{Healthy} & \textbf{Degraded} & \textbf{Unhealthy} \\
+\midrule
+\texttt{self} & always & never & never \\
+\texttt{database} & \texttt{ready}, after migration and the sweep & \texttt{migrating}, until the migration ends & The migration failed. The description is the error text. \\
+\texttt{copilot} & \texttt{Ready} or \texttt{Fake} & \texttt{NotAuthenticated} or \texttt{Unavailable} & never \\
+\texttt{stockfish} & \texttt{available}, or \texttt{absent} (move quality disabled) & A configured binary fails the UCI probe & never \\
+\bottomrule
+\end{tabularx}
+\caption{The checks of the API and the states that map to each verdict.}
+\label{tab:ch01-checks}
+\end{table}
+
+The mapping to HTTP is the ASP.NET Core default, which the endpoint does not override: Healthy and Degraded answer 200, and
+Unhealthy answers 503. The test in \repopath{tests/Chess.Api.Tests/ServiceDefaultsTests.cs} pins the 503 for an Unhealthy
+check. The rule that matters operationally is that \texttt{copilot} and \texttt{stockfish} can never make \texttt{/health} fail,
+which \repopath{tests/Chess.Llm.Tests/LlmGatewayHealthCheckTests.cs} asserts for every gateway state. A missing login or
+Stockfish therefore leaves the probe green. The degradation is visible in the body instead.
+
+The \texttt{database} check is narrower than its name suggests. It reads the startup migration state and nothing else. After
+startup, \texttt{/health} does not probe PostgreSQL again. A database that goes away later appears as failing requests, not as a
+change in this check. The troubleshooting guide's wording on an unreachable server describes the startup case.
+
+\texttt{/api/status} serves the same information to the web app. \repopath{src/Chess.Api/Catalog/StatusReporter.cs} sets the
+\texttt{copilot} field to the gateway's own state, because the Play page keys off it. It passes the \texttt{database} and
+\texttt{stockfish} verdicts through in lowercase, with \texttt{stockfish} reported as \texttt{available} or \texttt{absent}
+when the check is Healthy. A check that is not registered answers \texttt{unknown}.
+
+Once the host has started, \texttt{IntegrationStatusReporter} writes one line, such as
+\texttt{Integrations: self=Healthy, database=Healthy, copilot=Degraded, stockfish=Healthy}. The start-up test
+(\repopath{tests/Chess.Api.Tests/ServiceDefaultsTests.cs}) asserts that line for the registered checks.
+
+\subsection{Origin and Host guard}
+\label{ch01:guard}
+
+Loopback binding does not stop a web page on another site from reaching the arena through the owner's browser. A browser sends
+a cross-site POST without a preflight, and a WebSocket handshake is not subject to CORS. The guard in
+\repopath{src/Chess.ServiceDefaults/OriginGuard.cs} closes that path. Both processes install it with \texttt{UseOriginGuard},
+so the rules apply to the API and to the web process alike. It runs three checks in order:
+
+\begin{enumerate}[leftmargin=1.6em, itemsep=0.2em]
+  \item \textbf{Host.} The \texttt{Host} header must be the arena's own. Accepted values are \texttt{localhost},
+        \texttt{127.0.0.1} and \texttt{[::1]}, with or without the port of the web or API, the service name \texttt{api}
+        (which the web process uses internally), and the hosts of \texttt{Arena:AllowedOrigins}. A missing or other host
+        gets a 403 titled \texttt{Host rejected}. This stops DNS rebinding, in which an attacker's name is pointed at
+        loopback and the browser treats it as same-origin.
+  \item \textbf{Origin.} If an \texttt{Origin} header is present, it must be one of the allowed origins, which are
+        \texttt{http://} and the three loopback names on the web and API ports, plus \texttt{Arena:AllowedOrigins}. Any
+        other origin gets a 403 titled \texttt{Cross-origin request rejected}.
+  \item \textbf{Fetch metadata.} A request with \texttt{Sec-Fetch-Site: cross-site} gets the same 403. The one exception is
+        a top-level GET or HEAD navigation (\texttt{Sec-Fetch-Mode: navigate} with \texttt{Sec-Fetch-Dest: document}),
+        because following a link from another site changes nothing and the other site cannot read the response.
+\end{enumerate}
+
+A request with no \texttt{Origin} header and no cross-site metadata passes. That includes curl, the web process's server-side
+calls and the health probes. The guard does not authenticate anyone. It does not stop code already running on the owner's
+machine, another local user, or a non-browser client that sends neither header. CORS is not configured, and the guard refuses
+foreign origins without granting any. The behavior is pinned in \repopath{tests/Chess.Api.Tests/OriginGuardTests.cs} and
+\repopath{tests/Chess.Web.Tests/OriginGuardTests.cs}, including the rule that a foreign origin cannot start a broadcast.
+
+\subsection{Observability}
+\label{ch01:observability}
+
+The shared kernel configures OpenTelemetry for every process (\repopath{src/Chess.ServiceDefaults/Extensions.cs}).
+Logs are sent through the OpenTelemetry logging provider with formatted messages and scopes. Metrics come from ASP.NET Core,
+the HTTP client and the .NET runtime. Traces subscribe to the wildcard source \texttt{Chess.*} and to ASP.NET Core and HTTP
+client instrumentation.
+
+The wildcard is wider than it looks in this repository. The only custom \texttt{ActivitySource} is \texttt{Chess.Llm},
+used by \repopath{src/Chess.Llm/CopilotLlmGateway.cs}, which starts one client span per model call. The API's own work is
+traced through the ASP.NET Core instrumentation. The OTLP exporter is added only when \texttt{OTEL\_EXPORTER\_OTLP\_ENDPOINT} is set.
+Without it no exporter is registered, so nothing leaves the process. Under the AppHost that variable is normally supplied by
+Aspire.
+
+\subsection{Lifecycle}
+\label{ch01:lifecycle}
+
+\paragraph{Start.} The host does not wait for the slow work. The database migration and the Copilot start are hosted services that
+run in the background, so the API is reachable while they work. The migration reports through a readiness object
+(\repopath{src/Chess.Api/Persistence/MigrationHostedService.cs}), and the Copilot start reports through the gateway state. The order below is the order of the work, not a guaranteed
+order of thread scheduling.
+
+\begin{verbatim}
+Api host start
+  MigrationHostedService      migrate (relational) or EnsureCreated (InMemory)
+                              -> interrupted-game sweep -> MarkReady | MarkFailed
+  CopilotClientHostedService  start the runtime, bounded by Copilot:StartupTimeout
+  GameRunner workers          read the queue, as soon as they start
+  GameRunner requeue          waits for readiness, then queues unstarted games
+  Broadcast, request recovery, archive import: wait for readiness, then work
+  IntegrationStatusReporter   after ApplicationStarted: one log line
+  Kestrel                     serves /health, /alive and /api while the above run
+\end{verbatim}
+
+Readiness is a single state: \texttt{Migrating}, then \texttt{Ready} or \texttt{Failed}. The background workers that start
+games or broadcasts wait for it. A \texttt{Failed} state makes them skip their work, so nothing plays against a schema that was
+never built. The request endpoints do not wait for it. A request that reaches the database before the
+migration finishes can therefore fail, and \texttt{/health} reports \texttt{database=Degraded} while that is possible.
+
+\paragraph{Restart and the sweep.} The sweep runs inside the migration, before readiness is marked. It closes every game that
+was started and never finished, and every unfinished game that a broadcast slot or a viewer request refers to. Each is set to
+result \texttt{*}, termination \texttt{interrupted} and a finish time, and the rating excludes it. Only then does the requeue run.
+It queues the games that were saved but never started, oldest first. Tournament, broadcast and request games are left out,
+because their own runners dispatch them. The in-memory queue does not survive a restart, so this requeue is what keeps an
+unstarted game from being lost.
+
+\paragraph{Game lifecycle.} A game starts with a request to \texttt{POST /api/games}, or with a tournament's dispatch.
+The path is as follows.
+
+\begin{verbatim}
+POST /api/games (or tournament dispatch)
+  EnqueueAsync      one slot per game id; no double queueing
+  bounded channel   capacity 1024
+  workers           Arena:MaxConcurrentGames (default 2)
+  PlayGameAsync     load the game; skip it if missing or finished
+  GameRun.PlayAsync one move at a time; up to MaxAttemptsPerMove
+                    illegal replies per move
+  end               FinishAsync saves it, then GameFinished is published
+\end{verbatim}
+
+A game ends in one of a few ways, and each is recorded. A game that reaches \texttt{MaxPlies} is adjudicated, as
+RATING.md section 2 describes. A game that exhausts its attempts forfeits. An aborted game is not rated. Abort comes from an
+abort request, or from a technical failure: an exception while playing, or a gateway that could not open a conversation.
+A broadcast slot plays through the same \texttt{PlayToEndAsync} path on the broadcast runner's own task. A technical failure
+starts a cooldown in \repopath{src/Chess.Api/Games/TechnicalFailureCooldown.cs}. It holds
+tournament and benchmark dispatch for 15 seconds, doubling with each failure in a row up to two minutes, and the next game that
+ends normally clears it. A failure before play starts, when the game cannot even be loaded, is logged and leaves the game
+unplayed. It is not recorded as a termination by that path.
+
+\paragraph{Shutdown.} On stop, \texttt{CopilotClientHostedService} cancels its start and waits for it within the host's
+shutdown budget. It then closes the runtime. A second stop is a no-op, and the test
+\repopath{tests/Chess.Llm.Tests/CopilotRuntimeLifecycleTests.cs} pins that rule. A game cut off by the host stopping is left
+started, and the sweep closes it at the next start. The game workers do not record it as aborted.
+
+\subsection{Failure and degradation}
+\label{ch01:failure}
+
+The system is built so that the loss of one integration removes one feature. Table~\ref{tab:ch01-failure} lists the failure
+cases that the code handles, what the user sees, and where the decision is made.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{4.1cm}X@{}}
+\toprule
+\textbf{Condition} & \textbf{Behavior} \\
+\midrule
+PostgreSQL provider with no \texttt{ConnectionStrings:chess} & Startup throws during registration. The message names the two ways to supply it. \\
+Migration still running & \texttt{database=Degraded}. The API serves requests. Background workers wait. Schema-dependent requests may fail until it ends. \\
+Migration fails & \texttt{database=Unhealthy} with the error. \texttt{/health} answers 503. The process keeps running. Workers that need the schema skip their work. \\
+Copilot starting or hanging & \texttt{copilot=Degraded} with \texttt{Copilot runtime is starting}, until the start ends or \texttt{Copilot:StartupTimeout} (30 s) passes. The host is not held up. \\
+Not signed in, or the runtime fails & \texttt{copilot=Degraded}. An LLM game is refused with 503 and a message to log in. Random players still play. \\
+Stockfish absent & \texttt{stockfish=Healthy}, reported as \texttt{absent}. Move quality is disabled, and the ranking uses legality only. Games are unaffected. \\
+Stockfish configured but broken & \texttt{stockfish=Degraded}, with the reason. Games continue without move quality. \\
+Invalid \texttt{Arena} section & The host refuses to start. The message names the entry and the rule, without a URL or key. \\
+Plain custom-model API key & The AppHost refuses to start and names the secret parameter. The value is never printed. \\
+Foreign page reaches the API & 403 with a problem body. Nothing is started or read. \\
+Web call times out or the circuit is open & The page keeps its last data and says in plain words what happened. Only GET is retried. \\
+Technical failure inside a game & The game is aborted and not rated. Dispatch is held by the cooldown until a game ends normally. \\
+Host stops or crashes during a game & The game is left started. The next start closes it as \texttt{interrupted}, and the rating excludes it. \\
+\bottomrule
+\end{tabularx}
+\caption{Failure cases the code handles, and the behavior each produces.}
+\label{tab:ch01-failure}
+\end{table}
+
+The web process has its own failure path. It renders every page with a loading line first and does not wait for the API before it
+sends the page. An unexpected exception inside a page is caught by the layout's error boundary. The operator-facing wording of
+each state is in the troubleshooting guide, and this chapter gives the mechanism behind it.
+
+\subsection{Invariants}
+\label{ch01:invariants}
+
+Table~\ref{tab:ch01-invariants} lists the runtime invariants that this chapter depends on, and the mechanism that keeps each
+one true. A change that breaks one of them is a review finding, not a style issue.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}p{5.2cm}X@{}}
+\toprule
+\textbf{Invariant} & \textbf{Enforced by} \\
+\midrule
+SDK types never leave \texttt{Chess.Llm}. & Project references; the CI check on \texttt{GitHub.Copilot.SDK}; \repopath{tests/Chess.Llm.Tests/PublicSurfaceTests.cs}. \\
+\texttt{Chess.Rating}, \texttt{Chess.Engine}, \texttt{Chess.Llm} and \texttt{Chess.Reporter} reference no project. & Project files, reviewed against the allowed edges. \\
+The web process reaches the API only over HTTP. & \repopath{src/Chess.Web/Chess.Web.csproj} references \texttt{ServiceDefaults} only. \\
+The Copilot and Stockfish checks never make \texttt{/health} Unhealthy. & \repopath{tests/Chess.Llm.Tests/LlmGatewayHealthCheckTests.cs}; \repopath{src/Chess.Analysis/MoveQualityHealthCheck.cs}. \\
+Retries never repeat an unsafe method. & \texttt{DisableForUnsafeHttpMethods},\newline in \repopath{src/Chess.ServiceDefaults/Extensions.cs}. \\
+Foreign origins and hosts are refused in both processes. & \repopath{tests/Chess.Api.Tests/OriginGuardTests.cs} and \repopath{tests/Chess.Web.Tests/OriginGuardTests.cs}. \\
+The sweep runs before any queued game is requeued. & Readiness is marked after the sweep, and the requeue waits for it (\repopath{src/Chess.Api/Persistence/MigrationHostedService.cs}). \\
+An interrupted game is excluded from the rating. & \repopath{src/Chess.Api/Persistence/InterruptedGameSweep.cs}; \repopath{tests/Chess.Api.Tests/Persistence/InterruptedGameSweepTests.cs}. \\
+\texttt{Chess.ServiceDefaults} stays at 400 lines or fewer of C\#. & The kernel-size job in CI. \\
+Every project is in \texttt{Chess.sln}; every web project is in the AppHost. & The solution job in CI. \\
+\bottomrule
+\end{tabularx}
+\caption{Runtime invariants and the mechanism that keeps each one.}
+\label{tab:ch01-invariants}
+\end{table}
+
+\subsection{Known limits}
+\label{ch01:limits}
+
+The chapter states what the code does, and it does not claim more than that. Four limits are worth keeping in view.
+
+\begin{itemize}[leftmargin=1.6em, itemsep=0.2em]
+  \item \textbf{The web listener's address.} The AppHost declares the web endpoint on port 5070 with external endpoints
+        enabled, and the code in this repository does not bind it to loopback. The Host and Origin checks are what
+        refuse foreign requests in code. The API's own \texttt{appsettings.json} binds it to \texttt{127.0.0.1}
+        explicitly.
+  \item \textbf{No authentication.} The guard refuses foreign pages and hosts. It does not identify the owner, and it does not
+        stop code already running on the machine.
+  \item \textbf{The database state is startup state.} \texttt{/health} does not re-check PostgreSQL after startup.
+  \item \textbf{Live Copilot runs are outside the unit tests.} The tests use the fake gateway and the InMemory provider. The
+        Copilot path, including the start-up sequence against a real runtime, is verified by the owner's live smoke run
+        (\repopath{scripts/smoke-copilot.sh}), not by the continuous integration.
+\end{itemize}
+
+\fussy
