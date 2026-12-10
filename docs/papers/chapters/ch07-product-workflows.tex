@@ -1,5 +1,479 @@
 \section{Product workflows}
 \label{chap:product-workflows}
 
-This chapter covers tournaments, broadcasts, viewer requests, benchmarks, and
-usage accounting.
+\noindent
+This chapter describes the four workflows that sit on top of the game runner: tournaments and benchmarks, the broadcast
+schedule, viewer-paid requests with their YouTube intake, and usage and cost accounting. It is written from the code in
+\repopath{src/Chess.Api} (namespaces \repopath{Tournaments}, \repopath{Benchmarks}, \repopath{Broadcast}, \repopath{Requests},
+\repopath{Usage}, \repopath{Games}). Where a guide in \repopath{docs/} says something the code does not, the difference is
+listed in Section~\ref{sec:pw-discrepancies}. The guides are not changed by this chapter.
+
+\finding{The rules that protect money, concurrency and the stream live in a few small pure or single-writer components. The
+workflows differ in how they enqueue games, not in how a game is played.}
+
+\subsection{Shared core: what a game is and how workflows reach it}
+\label{sec:pw-core}
+
+Every workflow creates ordinary \repopath{GameEntity} rows. A game is decided by its termination, which is one of the
+values below. Only the decided rows enter the rating; the rest are kept as history.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\ttfamily\small\raggedright\arraybackslash}p{4.6cm}Xl}
+\toprule
+Termination & Meaning and origin & Rated \\
+\midrule
+checkmate, stalemate, threefold, fifty-move, insufficient-material & The board's own status, through \repopath{GameTermination.FromStatus} & yes \\
+adjudicated & The move cap (\repopath{MaxPlies}, 200) is decided by evaluation & yes \\
+budget & A request game whose running cost reached its budget (\repopath{GameTermination.BudgetReached}) & yes \\
+forfeit-white, forfeit-black & A side produced no legal move within its attempts & yes \\
+aborted & Stopped by an operator, a tournament cancel, or a technical failure; result \texttt{*} & no \\
+interrupted & Started or owned by a slot or request, then cut off by a restart (\repopath{InterruptedGameSweep}); result \texttt{*} & no \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{One runner, two entry points.}
+\repopath{GameRunner} has \texttt{Arena:MaxConcurrentGames} worker tasks (default 2) reading a bounded channel of 1024 game
+ids. Tournaments and benchmarks enqueue their games there, and so do ordinary \texttt{POST /api/games} calls. Broadcast slots
+and paid requests do not use the channel. They call \repopath{GameRunner.PlayToEndAsync} from their own task, with
+\repopath{GameRunHooks} that supply three things: a \emph{player} wrapper that turns a move with no reply into a technical
+failure, a \emph{pacer} that waits after every move, and, for requests only, a \emph{budget} checked after every move. The
+game is still registered in the runner's slot table, so \repopath{TryAbort} reaches it, and it still publishes
+\repopath{GameFinished} after its slot is marked finished.
+
+\paragraph{One cooldown for all games.}
+A technical failure (\repopath{TechnicalGameFailureException}, or any exception that ends a game) records a failure on the
+single \repopath{TechnicalFailureCooldown}. A real end records a success and clears it. The cooldown is consulted only by
+tournament dispatch, so while it holds, no tournament or benchmark game is started. Because the same singleton receives
+failures from broadcast and request games, a gateway failure during a broadcast also pauses tournament dispatch. The pause is
+15~s, doubling per failure in a row, up to 2~min.
+
+\paragraph{Start-up requeue.}
+On start-up the runner requeues only unstarted games that no tournament, broadcast slot or request owns. Tournament games are
+re-dispatched by the tournament scheduler; slot and request games are closed by the interrupted-game sweep, and their owners
+retry or credit them.
+
+\subsection{Tournaments and benchmarks: concurrency policy}
+\label{sec:pw-tournaments}
+
+\paragraph{Admission.}
+\repopath{TournamentRules.Validate} rejects a run before any game is saved. A round robin needs two to 16 distinct, non-blank
+models. \texttt{gamesPerPair} must be even, at least 2 and at most 100, so that colours alternate. The run may create at most
+2000 games in all, and \texttt{maxConcurrency} must lie between 1 and \texttt{Arena:MaxConcurrentGames}. With $n$ models the
+game count is $n(n-1)/2 \cdot g$. A run with an LLM player is refused with 503 while the gateway is not ready, using the same
+answer as \texttt{POST /api/games}, because an accepted run would only turn into aborted games.
+
+\paragraph{Pairings.}
+\repopath{RoundRobin.Pairings} visits each unordered pair $i<j$ and plays $g$ games. Game $k$ (counting from 0) gives White to
+model $i$ when $k$ is even and to model $j$ otherwise. With even $g$ each model in each pair has $g/2$ games with each colour.
+
+\paragraph{Dispatch.}
+\repopath{TournamentScheduler} calls \repopath{TournamentService.DispatchAsync} once a second. A gate serialises dispatch and
+cancel. For each running tournament $T$, with $U_T$ its unfinished games in creation order and $H_T$ the games this process has
+already handed to the runner and not yet seen finish:
+
+\begin{itemize}[leftmargin=2em]
+\item If $U_T$ is empty, $T$ becomes \texttt{finished}.
+\item Otherwise, if the technical cooldown holds, nothing new is handed over.
+\item Otherwise the first $\max(0,\ M_T - |H_T|)$ games of $U_T \setminus H_T$ are handed to the runner, where $M_T$ is the
+run's \texttt{maxConcurrency}.
+\end{itemize}
+
+Each tick first prunes $H_T$ to $U_T$. So $|H_T| \leq M_T$ holds at every step. The worker pool bounds the games running across
+all tournaments together to \texttt{Arena:MaxConcurrentGames}. Broadcast and request games are outside that pool, which is why
+a tournament beside a broadcast adds requests on top of the broadcast's (\repopath{docs/COST.md}). Because $H_T$ lives in
+memory, a restart empties it. Unfinished games are then re-dispatched from the database; a game the restart had started is
+closed as \texttt{interrupted} and counts as finished, so a tournament can finish with fewer rated games than planned.
+
+\paragraph{Cancel.}
+\repopath{TournamentService.CancelAsync} changes only a \texttt{running} tournament, to \texttt{cancelled}, and drops $H_T$.
+Each unfinished game is then aborted in one of two ways. A game the runner holds is aborted there, and the runner records it.
+A game the runner does not hold is closed at once as \texttt{aborted}, and a \texttt{GameFinished} event is published. A game
+that finished in the meantime keeps its result, because the update filters on \texttt{FinishedAt == null}.
+
+\paragraph{Benchmarks.}
+A benchmark is a tournament of kind \texttt{benchmark} with a candidate. \repopath{BenchmarkRules} validates it: the candidate
+must be a listed model, not the random player, the opponents must be distinct and must not include the candidate
+itself, there are at most 50 of them, and $G$ games per opponent must be even, between 2 and 100, with
+$k \times G \leq 2000$, where $k$ is the number of opponents. By default the opponents are every enabled catalogue model except the candidate's base
+model (whatever its effort) and \texttt{Auto}. \repopath{GauntletSchedule} plays the games opponent by opponent. Game $k$ of an
+opponent has the candidate as White when $k$ is even, so the candidate has exactly $G/2$ games with each colour.
+
+At creation the run is stamped with three versions: the application version, the rating formula version and the prompt
+version. The prompt version is a hash of the candidate's prompt style (\repopath{BenchmarkFingerprint}). A report reads these
+stored values, not the current build's, so two reports can be compared when their versions agree.
+
+\paragraph{Report.}
+\repopath{BenchmarkService.ReportAsync} loads the run's games with their move counts, first-attempt legal moves and per-side
+token usage. It also loads the \emph{global} rating over all rated games, so a benchmark's games count in the leaderboard as
+any game does. \repopath{BenchmarkReportBuilder} then uses only the games with a result other than \texttt{*}. A candidate's
+points are 1 for a win, $1/2$ for a draw and 0 for a loss, from its own side. The score is the mean of these points. The
+Elo difference is
+\[
+\Delta = 400 \log_{10}\frac{s}{1-s},
+\]
+where $s$ is the mean score. Its 95\% interval comes from 1000 bootstrap resamples of the per-game scores, using the rating
+seed, with the 2.5th and 97.5th percentiles taken by nearest rank. A score of 0 or 1 gives an infinite difference, which the
+report returns as null. The relative coefficient (RQC) is read from the global fit and is null unless both players appear in
+it. Aborted and unfinished games leave the score but still count towards the candidate's cost. The forfeit count is the number
+of decided games that the candidate lost by forfeit.
+
+\subsection{Broadcast schedule: planning and pacing}
+\label{sec:pw-planning}
+
+\paragraph{The planner is pure.}
+\repopath{BroadcastPlanner.Plan} has no I/O, clock or database access. Its output depends only on the request, the model inputs
+and the USD value of an AI credit. Three inputs size each game: $P$ plies (default 80), $A$ average move latency (default
+40~s) and $D$ move delay (\texttt{MoveDelayMs}). The game length is
+\[
+L = P \times (A + D).
+\]
+The gap between games is $G$, from \texttt{GameGapSeconds}. Games are placed greedily from the start time $S$. Game $k$ (counting
+from 1) starts at $S + (k-1)(L+G)$ and ends at $S + (k-1)(L+G) + L$. Placement stops at the first game that would end after the
+window $W$. So the number of games is
+\[
+n = \left\lfloor \frac{W + G}{L + G} \right\rfloor,
+\]
+and a plan with no game that fits is refused. A plan may hold at most \repopath{MaxSlots} = 500 games. The final gap is left
+empty rather than starting a game that cannot finish.
+
+Two worked cases use the window $W = 24$~h = 86\,400~s, with $P = 80$ and $A = 40$~s, so $L = 3520$~s.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{Xrr}
+\toprule
+Gap $G$ (source) & $L+G$ (s) & Games $n$ \\
+\midrule
+1\,800~s (the web planner's default, 30 min) & 5\,320 & 16 \\
+20~s (\repopath{SoakTests}) & 3\,540 & 24 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Pairings and colours.}
+Every unordered pair of models meets once per round. The round's pool of pairs is shuffled with the seeded generator. The
+planner avoids the pair it played last, and prefers a pair that shares no model with it. It falls back to a repeat only when
+nothing else is left. Colours are assigned over the whole day. Models are vertices and games are edges, and each odd-degree
+model is joined to a dummy vertex. Walking closed trails and orienting each edge along its walk gives every model in-degree and
+out-degree that differ by at most one. Deleting the dummy edges leaves each model's White and Black counts within one of each
+other.
+
+\paragraph{Pacing at run time.}
+The runner does not sleep until a clock time. Its pacing has three parts.
+\begin{itemize}[leftmargin=2em]
+\item After every move the pacer waits $D$, then waits while the schedule is paused.
+\item After a game the runner holds for $\mathrm{GapAfter}(e, p, G) = \min\bigl(G,\ \max(0,\ p - e)\bigr)$, where $e$ is the time
+the game ended and $p$ the planned start of the next pending slot. Lateness therefore eats the gap: a game that runs past its
+planned start is followed at once by the next one, and the gap never grows.
+\item When a slot leaves \texttt{running} (finished, skipped or recovered), \repopath{RetimeSlots} re-times the pending slots.
+The first pending slot starts at the end of the hold, and the rest follow back to back. Each uses the mean real length of the
+finished games once there are any, and its planned length before that. The schedule's end becomes the last planned end. These
+times are the page's estimates.
+\end{itemize}
+
+\paragraph{Priority.}
+Each step of \repopath{BroadcastRunner} takes one decision in a fixed order. If the schedule is paused, the step waits. If no
+schedule is running or paused, the step waits, and a paid request stays queued. Otherwise the runner first settles an orphaned
+slot, meaning one still \texttt{running} with no game being played. Then it takes the next paid request if one is queued.
+Otherwise it plays the next pending slot. When no pending slot is left, the schedule becomes \texttt{finished}.
+
+\subsection{Broadcast state machines}
+\label{sec:pw-states}
+
+\paragraph{Schedule.}
+The transitions are set by \repopath{BroadcastRunnerController}. Each command takes a single gate, saves its change, and only
+after that raises the runner's signal. So a failed save changes nothing the runner can see.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\ttfamily\small\raggedright\arraybackslash}p{3.6cm}XX}
+\toprule
+From & Command or trigger, with guard & To \\
+\midrule
+draft & Start, when no other schedule is running or paused & running \\
+scheduled & Start (the app never writes this status) & running \\
+running & Pause & paused \\
+paused & Resume & running \\
+running & The runner has settled every slot (\texttt{Finished}) & finished \\
+running, paused & Restart recovery: running becomes paused, paused stays paused & paused \\
+draft, scheduled, running, paused & Stop: the game in play is aborted & cancelled \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Every other command returns Conflict. A paused schedule cannot be started, only resumed. A finished or cancelled schedule
+accepts nothing. At most one schedule is running or paused at a time.
+
+\paragraph{Slot.}
+A slot starts \texttt{pending}. Each game attempt makes it \texttt{running} and increments its attempt counter. Each slot
+then ends in one of three states, and \texttt{FinishSlotAsync} changes a slot only while it is \texttt{running}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\ttfamily\small\raggedright\arraybackslash}p{3.6cm}XX}
+\toprule
+From & Event, with guard & To \\
+\midrule
+pending & Attempt starts, schedule active & running \\
+pending & Stop, or the schedule is no longer active when the attempt would start & pending (unchanged) \\
+running & The game ends and is not aborted & finished \\
+running & Stop (note \texttt{stopped by the operator}) & skipped \\
+running & Third technical failure (note \texttt{skipped after 3 attempts}) & skipped \\
+running & Restart (note \texttt{interrupted by a restart}) & skipped \\
+running & Aborted game with fewer than 3 attempts, found by orphan recovery & pending \\
+running & Orphan with an unfinished game, or an aborted game at its third attempt (note \texttt{interrupted by an error}) & skipped \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+During a technical back-off the slot stays \texttt{running} and keeps the aborted game and its attempt count until the next
+attempt replaces the game.
+
+\subsection{Broadcast failure, stop and restart}
+\label{sec:pw-failures}
+
+\paragraph{Technical failure.}
+\repopath{TechnicalFailurePlayers} raises \repopath{TechnicalGameFailureException} when a forfeit has at least one attempt and
+every attempt has no raw reply. The game is then aborted and not rated. The slot is retried after a back-off of
+$\min(30 \cdot 2^{k-1},\ 600)$~s, where $k$ is the number of attempts so far. The third failed attempt skips the slot, and no
+back-off follows it. An unexpected exception in a runner step is logged, and the runner waits 10~s and goes round again. The
+orphan rule above settles whatever that exception left \texttt{running}.
+
+\paragraph{Stop.}
+\repopath{BroadcastRunnerController.StopAsync} clears the notice, releases any pause and aborts the game in play. The
+\repopath{BroadcastRunnerSignals} abort is raised only after the save. The runner then skips the running slot with the note
+\texttt{stopped by the operator}. A pending slot stays pending.
+
+\paragraph{Restart.}
+Start-up runs in this order: the migration, the interrupted-game sweep, then the recoveries. \repopath{RequestRecovery} states
+this order. The broadcast runner waits for database readiness, and the queue waits for the recovery gate. Then
+\repopath{BroadcastRunner.RecoverAsync} settles each slot left \texttt{running}, marking it skipped with the note
+\texttt{interrupted by a restart}. It moves each running schedule to \texttt{paused}, which means nothing plays until the owner
+resumes, and re-times the pending slots from now. Each request left \texttt{playing} is then settled as described in
+Section~\ref{sec:pw-requests}. Nothing is taken from the queue until \repopath{RequestRecoveryGate} opens.
+
+\subsection{Viewer-paid requests: payment and credit safety}
+\label{sec:pw-requests}
+
+\paragraph{Ledger.}
+\repopath{PayerLedger} is append-only. It holds three kinds of line: \texttt{deposit} (positive), \texttt{spend} (negative)
+and \texttt{credit} (positive). A payer's balance is the sum of their lines, read each time and never cached. Amounts are whole
+micro-units (\repopath{Money}), so the sum does not drift. Each line carries an external id that the database enforces as
+unique (\repopath{ArenaDbContext}, \texttt{payer\_ledger.external\_id}). The ids are:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\ttfamily\small\raggedright\arraybackslash}p{3cm}X}
+\toprule
+Line & External id \\
+\midrule
+deposit & the platform message id \\
+spend & the message id with \texttt{:spend} appended \\
+credit & \texttt{credit:} followed by the request id \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The request row carries the message id as well, and that column is unique too. So one message is recorded at most once, whether
+it is a deposit, a command, or both.
+
+\paragraph{Intake.}
+\repopath{ChatIntake.AcceptAsync} records one message in one unit of work. The steps are:
+\begin{enumerate}[leftmargin=2em]
+\item If the message id is already in the ledger or the requests, return a duplicate and write nothing.
+\item If the message is a Super Chat, add a deposit line valued in USD (\repopath{RequestPricing.Deposit}). An unknown or
+unconfigured currency is recorded at 0~USD with its reason.
+\item If the message does not start with \texttt{!g}, save and stop.
+\item A malformed command, an unknown code, an unpriced model or a non-custom model is rejected. The deposit stays.
+\item A price above the largest tier is rejected, with the reason. The deposit stays.
+\item Otherwise the balance, including this message's own deposit, is compared with the price. If it is short, the request is
+rejected and the credit stays. If it covers the price, the request is queued, and the spend line is written in the same save.
+\end{enumerate}
+
+Because the request row, the spend line and the deposit are one save, a message is either fully recorded or not at all. If a
+concurrent delivery wins the unique index, the duplicate is detected on the second save.
+
+\paragraph{Pricing.}
+A matchup's estimated cost per side comes from its model's prices and the move history (\repopath{RequestPricing}). The price
+is the smallest configured tier that covers
+\[
+N = \frac{(c_w + c_b) \times S}{1 - F},
+\]
+where $c_w$ and $c_b$ are the side estimates, $S \geq 1$ is the safety factor and $F$ is the platform's fee share. The game's
+budget is the net amount, $B = \mathrm{price} \times (1 - F)$. The guide's example (\repopath{docs/REQUESTS.md}) gives
+$N = 0.00152 \times 1.5 / 0.7 = 0.00326$, which the $\$1$ tier covers, so the budget is $\$0.70$.
+
+\paragraph{Credit rules.}
+Each event that ends a request has a fixed effect on money.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{Xl}
+\toprule
+Event & Credit \\
+\midrule
+Cancelled by the owner while queued & once, in one save (one transaction on PostgreSQL) \\
+Refused at take (a side is not a custom model) & at once, with no requeue \\
+Failed on its second attempt, for any reason & once, when the request becomes \texttt{failed} \\
+Failed on the first attempt & none; requeued \\
+Catalogue not ready at take & none; released with the attempt given back \\
+Played, including a budget stop & none; the payment is spent on the game \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+A request is never both played and credited. Take and cancel are each one conditional update on \texttt{status = queued},
+so whichever runs first wins. A request is taken at most twice. Each take increments its attempt count, and a failure requeues
+only while the count is below 2. The credit line is idempotent, since its external id is unique. Each path that credits
+checks that line first.
+
+\paragraph{Budget.}
+A request game is checked after every move. The cost of each side is summed from its stored attempts, and rejected attempts
+are billed as well. Odd plies are White's, and even plies are Black's. The game is over budget once the sum reaches $B$. It then
+ends with termination \texttt{budget} at the position on the board and is rated like a game at the move cap. Two residual risks
+remain. The check runs after a move, so a game can overshoot $B$ by one move's cost. A side whose model lists no prices counts as
+zero, so only \texttt{RequireApiKeyModels} and the provider's own spend limit keep that case bounded
+(\repopath{docs/REQUESTS.md} section 2).
+
+\paragraph{Custom models only.}
+With \texttt{Arena:Requests:RequireApiKeyModels} on (the default), a side counts only when it is configured under
+\texttt{Arena:CustomModels} and the catalogue lists it as custom. The gateway drops a custom model whose id a Copilot model
+already uses, so the configured id alone does not prove the side is a bring-your-own-key model.
+\repopath{CustomModelClashCheck} stops the host when such a clash is found. Quoting and the broadcast take apply the same test.
+
+\subsection{YouTube intake}
+\label{sec:pw-youtube}
+
+\paragraph{Gating.}
+\repopath{YouTubeIntakeRegistration} adds the poller only when \texttt{Arena:Requests:Mode} is \texttt{YouTube}. In the
+\texttt{Off} and \texttt{Mock} modes nothing polls. Missing OAuth secrets stop start-up, and the message names the settings,
+never their values.
+
+\paragraph{Poller.}
+\repopath{YouTubeChatPoller.RunOnceAsync} makes one step and returns how long to wait. The states are:
+\begin{itemize}[leftmargin=2em]
+\item \emph{No live chat.} Find the active broadcast's live chat id. If none, wait 60~s.
+\item \emph{Reading.} Fetch one page. Pass each message through the mapper and into the intake. Only after every message of the
+page is recorded is the next page token kept, so a failed intake reads the same page again. The wait is the larger of YouTube's
+suggested interval and 45~s.
+\item \emph{Chat not running} (404, or \texttt{liveChatEnded}, \texttt{liveChatDisabled}, \texttt{liveChatNotFound}). Forget the
+chat id and the page token, and wait 60~s.
+\item \emph{Quota spent} (\texttt{quotaExceeded} and related reasons). Wait 3600~s.
+\item \emph{Unauthorised} (401). Invalidate the access token and retry once.
+\item \emph{Any other error}. Wait $\min(15 \cdot 2^{s-1},\ 600)$~s, where $s$ is the error streak. The same page is read again.
+\end{itemize}
+
+\paragraph{Mapping.}
+\repopath{YouTubeChatMapper.Map} maps one message at the boundary. A Super Chat with an author id, a positive amount and a
+three-letter currency becomes a deposit with its comment as the command text. A plain text message that starts with \texttt{!g}
+becomes a command with no amount, and it spends existing credit. Everything else is ignored. A Super Chat with an unusable
+amount or currency is not recorded at all. The mapper logs that fact with the message id, never its text. Because the intake is
+idempotent by message id, a page that is read twice costs nothing.
+
+\subsection{The queue and the stream}
+\label{sec:pw-queue}
+
+\repopath{GameRequestQueue} is first-in, first-out on \texttt{ReceivedAt}, then on id. \texttt{TakeNextAsync} waits for the
+recovery gate. It then selects the head and marks it \texttt{playing} with a conditional update, and tries up to five heads if
+another taker won a row. The broadcast runner takes a request before its next slot, so a queued request is never passed over for
+a planned game. A request is released rather than failed when the catalogue is not ready. It is then retried after 5~s, and that retry does not
+count as an attempt. No request is taken while the schedule is paused. A pause that arrives after the take leaves the request
+\texttt{playing} and waiting before its game starts.
+
+The queue reports a wait estimate of $\lceil (Q + p) \times 20 \rceil$ minutes, where $Q$ is the number of queued requests and $p$ is 1 while a game is playing, with 20 minutes per
+game as the default. It also lists the ten most recent finished requests. Viewers have no page that shows the queue; the only
+views are \texttt{GET /api/requests/queue} and the owner's admin page (\repopath{docs/REQUESTS.md} section 8).
+
+\subsection{Usage and cost: estimates and accounting}
+\label{sec:pw-cost}
+
+Two figures are kept apart. The first is the estimate before anything runs, and the second is the accounting after a game.
+
+\paragraph{Estimate.}
+\repopath{CostEstimator.Estimate} gives a model's expected cost for $m$ moves:
+\[
+E = \frac{m \times (t_i\, p_i + t_o\, p_o)}{10^6},
+\]
+where $p_i$ and $p_o$ are the model's input and output prices in USD per million tokens, and $t_i$ and $t_o$ are the average
+tokens per move. Those averages come from the model's stored moves when it has any, and are otherwise the assumed 700 input and
+300 output tokens. Credits are $E$ divided by the USD value of an AI credit. The basis is \texttt{free} for the random player,
+\texttt{history} or \texttt{assumed} for a token estimate, and \texttt{unknown} when either price is unlisted. An unknown basis
+is left out of a total rather than counted as zero. Cached input is priced as uncached input, so the estimate is an upper bound
+on that term.
+
+\paragraph{Accounting.}
+\repopath{GameCostCalculator.ForSide} totals a side's replies. A reply reports its own credits when the runtime gave them.
+Otherwise it is priced from its tokens:
+\[
+\mathrm{USD} = \frac{(t_{in} - c)\, p_i + c\, p_{cache} + t_{out}\, p_o}{10^6},
+\]
+where $c$ is the cached input, capped at $t_{in}$, and $p_{cache}$ is the cached price when the model lists one, else $p_i$.
+Reasoning tokens are already inside the output count, so they add nothing. The side's basis is \texttt{reported} when every
+reply reported its credits, \texttt{estimated} when every reply has a cost and at least one was priced from tokens,
+\texttt{partial} when some replies had no
+cost, \texttt{unknown} when none had one, and \texttt{free} for the random side. The game total sums the sides that have a cost,
+and is null only when neither has one.
+
+\paragraph{Conversion.}
+\repopath{ModelPricing.ToDto} turns the catalogue's credits per batch into USD per million tokens, using the batch size and the
+USD value of a credit. The dollar figures are labelled as estimates. The one-credit-equals-one-AI-unit conversion is not yet
+confirmed by a live run (\repopath{docs/COST.md}).
+
+\paragraph{Separation from the rating.}
+Cost is shown beside a score and never enters it. \repopath{Chess.Rating} takes no cost input (RATING.md section 8).
+
+\subsection{Cancellation and restart: effect summary}
+\label{sec:pw-summary}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{Xp{3.3cm}p{3.3cm}p{3.3cm}}
+\toprule
+Action & Games & Owner state & Money \\
+\midrule
+Cancel a tournament or benchmark & unfinished games aborted & cancelled & none \\
+Stop a schedule & game in play aborted & cancelled & a request game is requeued or credited by the usual rule \\
+Cancel a queued request & not started & cancelled & credited once \\
+Restart, slot running & game closed as interrupted & slot skipped, schedule paused & a request is settled (Section~\ref{sec:pw-requests}) \\
+Restart, tournament game started & closed as interrupted & run continues without it & none \\
+Technical failure, slot & aborted, not rated & slot retried, then skipped & none \\
+Technical failure, request game & aborted & request requeued, then credited & credited on the second failure \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Evidence}
+\label{sec:pw-evidence}
+
+The behaviour above is pinned by tests in the \repopath{tests/Chess.Api.Tests} project, grouped here by folder.
+
+\begin{itemize}[leftmargin=2em]
+\item \repopath{Broadcast}: \texttt{PlannerTests}, \texttt{SoakTests}.
+\item \repopath{Broadcast}: \texttt{BroadcastRunnerTests}, \texttt{BroadcastRunnerGapTests}.
+\item \repopath{Broadcast}: \texttt{BroadcastRunnerRobustnessTests}.
+\item \repopath{Tournaments}: \texttt{TournamentServiceTests}, \texttt{TournamentRulesTests}, \texttt{RunCreationTests}.
+\item \repopath{Benchmarks}: \texttt{BenchmarkRulesTests}, \texttt{GauntletScheduleTests}, \texttt{BenchmarkReportTests}.
+\item \repopath{Requests}: \texttt{ChatIntakeTests}, \texttt{RequestQueueCancelTests}.
+\item \repopath{Requests}: \texttt{RequestRecoveryTests}, \texttt{RequestPricingTests}, \texttt{RequestCommandParserTests}, and
+the \repopath{YouTube} folder.
+\item \repopath{Games}: \texttt{GameBudgetTests}, \texttt{TechnicalFailureTests}.
+\item \repopath{Usage} and \repopath{Tournaments}: \texttt{CostEstimatorTests}.
+\end{itemize}
+
+
+
+
+\subsection{Discrepancies and open points}
+\label{sec:pw-discrepancies}
+
+These are differences between a guide and the code, or behaviour the guides do not state. Each is left for its own change.
+
+\begin{enumerate}[leftmargin=2em]
+\item \repopath{docs/BROADCAST.md} section 2 says a 24-hour window holds 24 games with the planner's defaults, including a 30-minute
+gap. Section~\ref{sec:pw-planning} shows that a 30-minute gap gives 16 games. The 24-game soak uses a 20-second gap.
+\item \repopath{docs/BROADCAST.md} section 5 says to press Resume ``or Start'' after a restart. \repopath{StartAsync} accepts only
+draft and scheduled days. A paused day can only be resumed.
+\item \repopath{docs/REQUESTS.md} section 1 says each Super Chat is recorded as credit. \repopath{YouTubeChatMapper} drops a Super
+Chat with no positive amount or no three-letter currency, and only logs it. A valid currency code with no configured rate is the
+case recorded at 0~USD.
+\item \repopath{docs/COST.md} ties the technical cooldown to tournament and benchmark games. The same singleton also receives
+failures from broadcast and request games (Section~\ref{sec:pw-core}).
+\item An explicit benchmark opponent list is checked for exact identity only. A candidate \texttt{model@high} with an opponent
+\texttt{model@low} passes validation, although the default opponent list excludes the candidate's model at any effort.
+\item \repopath{RequestStatus.Received} is declared but never written.
+\end{enumerate}
