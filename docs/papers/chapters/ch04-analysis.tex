@@ -1,4 +1,341 @@
 \section{Move and position analysis}
 \label{chap:analysis}
 
-This chapter is maintained on the analysis documentation branch.
+\finding{Stockfish is optional. When it is present it annotates every move of a finished game with a centipawn loss, and it
+answers two questions about single positions: the value at an adjudicated end, and the evaluation and engine line shown in a
+game report. When it is absent or fails, the arena keeps playing. The engine changes a game's result in exactly one place,
+the adjudication at the ply limit or at a budget, and there the material rule takes over when no score is available.}
+
+This chapter describes the analysis code in \repopath{src/Chess.Analysis/}, its use by \repopath{src/Chess.Api/}, and the
+tests that pin it. The scoring rules themselves are specified in \repopath{docs/RATING.md} (section 4 for move quality).
+
+% ----------------------------------------------------------------------------
+\subsection{Three questions, one engine}
+\label{sec:analysis-questions}
+
+The analysis project answers three questions. They reach the same engine through different interfaces, and they are asked
+by different callers at different times.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{lXX}
+\toprule
+Question & Entry point and output & Asked by, and when \\
+\midrule
+Move quality of a finished game
+  & \texttt{IMoveQualityAnalyzer.\allowbreak AnalyzeAsync}: for every ply, the centipawn loss and the best move in SAN
+  & \texttt{MoveQualityPipeline}, every \texttt{MoveQuality:Interval} (30 s), one game at a time, for games with unscored moves \\
+Value of a position at an adjudicated end
+  & \texttt{IMoveQualityAnalyzer.\allowbreak EvaluateAsync}: centipawns from White's view, or null
+  & \texttt{GameRun.EvaluateAsync}, when a game reaches \texttt{MaxPlies} or its budget \\
+Value and line of one position
+  & \texttt{IPositionAnalyzer.\allowbreak AnalyzePositionAsync}: centipawns from White's view and the engine's line in SAN
+  & \texttt{GameReportService.\allowbreak WithLinesAsync}, for the costliest moves of a report \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The two kinds of question differ in what they compare. Move quality compares, for each move, the best value before the
+move with the value the played move leaves behind. The position questions ask for one value and, optionally, one line.
+Neither changes the board that the caller holds: \repopath{StockfishAnalyzer} works on its own \texttt{ChessBoard} copies.
+
+% ----------------------------------------------------------------------------
+\subsection{Stockfish and the UCI protocol}
+\label{sec:analysis-uci}
+
+Stockfish is an external binary. \repopath{Chess.Analysis} references no NuGet package (the dependency budget in CLAUDE.md
+allows none); its only project reference is \repopath{Chess.Engine}, and its only framework reference is the ASP.NET Core
+shared framework, which supplies the health-check types. The engine speaks the Universal Chess Interface (UCI), a line-based
+text protocol over standard input and output.
+
+\repopath{ProcessUciEngine} starts the binary with redirected input, output and error streams, without a window. It
+drains standard error, so that the engine cannot block on a full pipe. It then runs the handshake:
+
+\begin{enumerate}
+\item send \texttt{uci} and read lines until \texttt{uciok};
+\item send \texttt{isready} and read lines until \texttt{readyok}.
+\end{enumerate}
+
+Each search sends a position and a depth, and reads lines until \texttt{bestmove}:
+
+\begin{verbatim}
+position fen <FEN> [moves <uci> <uci> ...]
+go depth <N>
+\end{verbatim}
+
+The FEN is the start of the analysed sequence: the game's start position for move quality, or the position itself for an
+evaluation or a line. Any moves follow it in UCI notation, so the engine's search sees the same history that the rules check
+uses for repetition and the fifty-move counter.
+
+\repopath{UciTranscript} (in \repopath{UciSearch.cs}) reads the transcript:
+
+\begin{itemize}
+\item The last \texttt{info} line that carries a \texttt{score} gives the score and its \texttt{pv} (principal variation). Engines
+print progressively deeper lines, so the last one is the final result. Bound qualifiers such as \texttt{lowerbound} are not
+interpreted.
+\item \texttt{info string} lines are never read as scores.
+\item \texttt{score cp N} gives $N$ centipawns. \texttt{score mate N} gives $+1000$ when $N$ is positive and $-1000$ when it is
+negative: only the sign of the mate is kept, not its distance.
+\item \texttt{bestmove (none)} gives no best move.
+\item A transcript with no \texttt{bestmove} line, or with no \texttt{score} line, is a \texttt{FormatException}.
+\end{itemize}
+
+\repopath{StockfishLocator} chooses the binary. A non-empty \texttt{Analysis:StockfishPath} is used when that file exists,
+and otherwise nothing is found: an explicit path is never replaced by a binary on \texttt{PATH}. With an empty setting, the
+first \texttt{stockfish} (or \texttt{stockfish.exe} on Windows) in \texttt{PATH} order is used. The locator checks only that
+the file exists. Whether it can run, and whether it speaks UCI, is found out when the process starts.
+
+% ----------------------------------------------------------------------------
+\subsection{Score semantics}
+\label{sec:analysis-scores}
+
+Four rules govern every number the analysis produces.
+
+\paragraph{Perspective.} The engine scores from the side to move. \repopath{StockfishAnalyzer} converts to White's view in
+\texttt{EvaluateAsync} and \texttt{AnalyzePositionAsync}: the score is kept when White is to move and negated otherwise.
+\texttt{AnalyzeAsync} works in the mover's view internally, and its output is a loss, which has no perspective.
+
+\paragraph{Rule-decided positions are not searched.} Before a search, \texttt{SearchAsync} asks the board for its status.
+A checkmated side to move scores $-1000$ with no best move. A stalemate, a threefold repetition, the fifty-move rule and
+insufficient material each score $0$. Only a position that is still in play goes to the engine. Repetition is judged on the
+replayed game, because \texttt{AnalyzeAsync} replays the moves from the start position.
+
+\paragraph{Move loss.} For move $k$, let $b_k$ be the engine's score before the move (the mover's view), and let $s_{k+1}$ be
+its score after the move (the opponent's view, since the opponent is now to move). The played value is $p_k = -s_{k+1}$, and
+the loss is
+
+\[
+  \mathrm{cpl}_k \;=\; \mathrm{clamp}\bigl(b_k - p_k,\ 0,\ 1000\bigr).
+\]
+
+Three consequences follow. A move better than the engine's best scores $0$, never a negative loss. A move that allows mate
+is capped at $1000$. For a game of $N$ plies, \texttt{AnalyzeAsync} needs one search for each position in play, which is
+at most $N+1$ searches. The test that scores each ply against the best value before it works the first two plies
+by hand: $b_1 = 30$ and $s_2 = 20$ give a loss of $50$.
+
+\paragraph{Mate is a fixed value.} A mate scores $\pm 1000$ whatever its distance, so mate in one and mate in twenty are
+indistinguishable. The same constant is the cap. A loss of $1000$ therefore means ``the move allows mate or gives up the
+equivalent'' and is not a measure of how many moves the mate takes.
+
+\paragraph{Lines.} \texttt{AnalyzePositionAsync} takes the engine's principal variation, plays it out on a board to name each
+move in SAN, and cuts it to the requested number of plies. A move that the rules do not accept ends the line there, and the
+score is kept: the analysis does not fail. A rule-decided position has a score and an empty line, and the engine is not asked.
+
+% ----------------------------------------------------------------------------
+\subsection{Registration, ownership and disposal}
+\label{sec:analysis-registration}
+
+\repopath{AddMoveQualityAnalysis} (in \repopath{AnalysisServiceCollectionExtensions.cs}) is called once, from
+\repopath{src/Chess.Api/Program.cs}. It does four things.
+
+\begin{enumerate}
+\item It resolves the binary at once, from configuration and \texttt{PATH}, while the host is built.
+\item It registers \texttt{IMove\allowbreak QualityAnalyzer} as a singleton. The factory returns \texttt{NoOp\allowbreak MoveQualityAnalyzer} when no
+binary was found, and otherwise one \texttt{StockfishAnalyzer} with the configured depth and timeouts.
+\item It registers \texttt{IPositionAnalyzer} as a singleton \texttt{SharedEnginePositions}. That is a private view which
+delegates to the registered \texttt{IMoveQualityAnalyzer} when that object is also an \texttt{IPositionAnalyzer}. Otherwise it
+reports itself unavailable and returns null.
+\item It registers the health check \texttt{stockfish} (\texttt{MoveQualityHealthCheck}).
+\end{enumerate}
+
+\textbf{Ownership.} Exactly one registration creates the engine, so the container disposes it exactly once, when the host
+stops. \texttt{SharedEnginePositions} is not disposable, and that is deliberate. An earlier version registered the engine a
+second time as an \texttt{IPositionAnalyzer}. The container then disposed the same process wrapper twice, and the second
+dispose of its \texttt{SemaphoreSlim} threw \texttt{ObjectDisposedException} at host shutdown. The defect appeared only with a
+Stockfish on \texttt{PATH}. The code comment records the rule, and \texttt{AnalysisRegistrationTests} stops a host that holds
+both interfaces to prove that disposal happens once.
+
+\textbf{Disposal.} \texttt{StockfishAnalyzer.\allowbreak DisposeAsync} forwards to \texttt{ProcessUciEngine.\allowbreak DisposeAsync}. That waits for
+the call gate, stops the process if one is running, and disposes the gate. A call made after disposal fails.
+
+A test that registers its own \texttt{IMoveQualityAnalyzer} after \texttt{AddMoveQualityAnalysis} is seen by the position view,
+because the view resolves the registered analyzer, not the factory's engine.
+
+% ----------------------------------------------------------------------------
+\subsection{No-op degradation}
+\label{sec:analysis-noop}
+
+Each state of the binary has one analyzer, one availability answer and one health answer.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{Xp{0.27\linewidth}Xp{0.17\linewidth}} \texttt{IsAvailable} & \texttt{/health} \texttt{stockfish} & \texttt{/api/status} \texttt{stockfish} \\
+\midrule
+No binary: nothing configured and none on \texttt{PATH}, or the configured file is missing
+  & \texttt{NoOp\allowbreak MoveQualityAnalyzer}; false
+  & Healthy: ``absent --- move quality disabled''
+  & \texttt{absent} \\
+Binary found and answers the handshake
+  & \texttt{StockfishAnalyzer}; true
+  & Healthy: ``available''
+  & \texttt{available} \\
+Binary found, but fails the handshake or a search
+  & \texttt{StockfishAnalyzer}; false for \texttt{RetryAfterSeconds}, then true again
+  & Degraded: ``binary does not work --- move quality disabled: \ldots''
+  & \texttt{degraded} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The health check never reports Unhealthy. Its Degraded message is built from the exception that the probe raised, so the cause
+is visible without a log. \texttt{StatusReporter} passes any verdict other than Healthy through, and maps a Healthy check to
+\texttt{available} or \texttt{absent} by its description.
+
+With no engine available, each consumer does nothing that depends on one.
+
+\begin{itemize}
+\item \texttt{MoveQualityService} returns at once when the analyzer is unavailable at start-up: no timer and no database read.
+A failure after start does not stop it. Its pipeline checks availability on every pass and returns zero when unavailable,
+so the next pass after the retry window tries again.
+\item \texttt{GameRun.EvaluateAsync} returns null without calling the engine, and the material rule decides the adjudication.
+An engine exception is logged as a warning and also gives null, so a broken engine does not abort a game of 200 plies.
+\item \texttt{GameReportService} does not wait for \texttt{AnalysisWait} when the analyzer is unavailable, requests no lines,
+and says in the report how many moves were scored.
+\end{itemize}
+
+% ----------------------------------------------------------------------------
+\subsection{Concurrency}
+\label{sec:analysis-concurrency}
+
+One \texttt{StockfishAnalyzer} and one engine process serve every caller in the API: the game workers (\texttt{Arena:MaxConcurrentGames},
+2 in \repopath{appsettings.json}), the move-quality pipeline, and report requests.
+
+\begin{itemize}
+\item \repopath{ProcessUciEngine} serialises all work through one \texttt{SemaphoreSlim(1, 1)}. Each search and each start
+takes it. A caller therefore waits for every search ahead of it in the queue. Each search is cut at
+\texttt{SearchTimeoutSeconds}, so the wait is bounded by the queue length times that timeout.
+\item The search deadline starts after the gate is taken. Time spent queued is not charged against the call's own
+\texttt{SearchTimeoutSeconds}.
+\item Cancellation by a caller stops the process through a registered callback, retires it and throws
+\texttt{OperationCanceledException}. Cancellation is not recorded as an engine failure. Because calls are serialised, the
+search being cancelled is the one in progress, and a queued caller starts a fresh process on its own turn.
+\item \texttt{EnsureReadyAsync} returns at once when a process is already running, without taking the gate, and reads the
+process field without a lock. The field is not volatile. The worst outcome is an extra trip through the gate, which checks
+again under the lock, so the race costs time and does not give a wrong answer.
+\item The pipeline scores one game at a time, so it holds the engine one search at a time, not for a whole game.
+\end{itemize}
+
+No test runs two callers at once against \texttt{ProcessUciEngine}. The concurrency rules above are established by reading the code.
+
+% ----------------------------------------------------------------------------
+\subsection{Configuration}
+\label{sec:analysis-config}
+
+The keys and defaults below are the ones in the code. \repopath{src/Chess.Api/appsettings.json} sets only
+\texttt{Analysis:StockfishPath} (empty) and \texttt{Analysis:Depth} (12).
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{lllX}
+\toprule
+Key & Default & Bound by & Meaning \\
+\midrule
+\texttt{Analysis:StockfishPath} & empty (search \texttt{PATH}) & \texttt{AddMoveQualityAnalysis} & Binary to run. An explicit path that does not exist means no engine. \\
+\texttt{Analysis:Depth} & 12 & \texttt{AddMoveQualityAnalysis} & Fixed search depth for every search. Must be at least 1, or the analyzer's constructor throws \texttt{ArgumentOutOfRange\allowbreak Exception}. \\
+\texttt{Analysis:HandshakeTimeoutSeconds} & 10 & \texttt{UciTimeouts} & Time for \texttt{uciok} and \texttt{readyok}. Must be positive. \\
+\texttt{Analysis:SearchTimeoutSeconds} & 60 & \texttt{UciTimeouts} & Time for one search, from \texttt{go} to \texttt{bestmove}. Must be positive. The process is killed when it is exceeded. \\
+\texttt{Analysis:RetryAfterSeconds} & 30 & \texttt{UciTimeouts} & Time the engine counts as unavailable after a failure. Must not be negative. Zero turns the back-off off. \\
+\texttt{MoveQuality:Interval} & 30 s & \texttt{MoveQualityOptions} & How often the pipeline looks for games with unscored moves. \\
+\texttt{Arena:Reports:AnalysisWait} & 10 min & \texttt{ReportOptions} & How long a finished game's report waits for its moves to be scored before it goes out with what is scored. \\
+\texttt{Arena:Reports:LinePlies} & 6 & \texttt{ReportOptions} & Plies of engine line per position in a report. Zero leaves the lines out. \\
+\texttt{Arena:Reports:WorstMoves} & 5 & \texttt{ReportOptions} & Costliest moves that get engine lines. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The timeouts are validated when the process wrapper is created, not when they are read. A zero or negative handshake or
+search timeout throws \texttt{ArgumentOutOfRangeException}. The analyzer is created when the host first resolves
+\texttt{IMoveQualityAnalyzer}, and the pipeline is one of the first to do so, so a bad value stops start-up rather than a game.
+
+% ----------------------------------------------------------------------------
+\subsection{Failure modes}
+\label{sec:analysis-failures}
+
+The table lists what each failure raises, what the arena does about it, and whether it marks the engine unavailable. Only
+failures of the process mark it unavailable: a bad answer from a working engine does not.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{Xp{0.30\linewidth}Xl}
+\toprule
+Condition & Raised & Effect on the arena & Marks unavailable \\
+\midrule
+Binary cannot start (not executable, not found by the OS) & The exception from \texttt{Process.Start} & Health Degraded; every call throws & Yes \\
+No \texttt{uciok} or \texttt{readyok} within \texttt{HandshakeTimeoutSeconds} (silent or non-UCI binary) & \texttt{TimeoutException}; process killed & Health Degraded, naming the handshake & Yes \\
+Binary exits before \texttt{uciok} or \texttt{readyok} (prints and quits) & \texttt{InvalidOperationException} naming the awaited line & Health Degraded & Yes \\
+Search exceeds \texttt{SearchTimeoutSeconds} & \texttt{TimeoutException} naming the depth; process killed & Adjudication uses material; the report goes out without lines; the pipeline retries later & Yes \\
+Process exits during a search & \texttt{InvalidOperationException} & As for a timed-out search & Yes \\
+Transcript without \texttt{bestmove} or without \texttt{score} & \texttt{FormatException} & The one call fails; the process is still retired & No \\
+\texttt{bestmove} that is not legal in the position & \texttt{InvalidOperationException} & The game's move quality fails and is retried & No \\
+A stored SAN move that is not legal & \texttt{ArgumentException} & The game fails in the pipeline and is logged & No \\
+Analyzer returns other than one result per move & \texttt{InvalidOperationException} in the pipeline & The game is left unchanged and retried & No \\
+A call inside the retry window & \texttt{InvalidOperationException}: ``Stockfish is unavailable'' & Fails at once, with no second timeout & Already unavailable \\
+Caller cancels & \texttt{OperationCanceledException} & Process retired; next call starts a fresh one & No \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Two consumers catch all failures other than cancellation, and each keeps the arena going. The adjudication logs and uses the
+material rule. The report sets an \texttt{engineFailed} flag after the first failure, sends the rest of the report without
+lines, and does not ask the engine again for that report. The pipeline logs each failed game and leaves it for the next pass.
+The health check catches the probe's failure, so a failing binary is Degraded and not an error page.
+
+% ----------------------------------------------------------------------------
+\subsection{Tests}
+\label{sec:analysis-tests}
+
+The tests live in \repopath{tests/Chess.Api.Tests/Analysis/} and in the three API test folders that consume the analyzer.
+Most need no engine. The process tests run a POSIX shell script as a stand-in engine, and the real-engine tests run only
+when \texttt{STOCKFISH\_PATH} names a binary.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+File & What it establishes \\
+\midrule
+\repopath{StockfishAnalyzerTests.cs} & Per-ply loss against the best value before each move; mate capped at 1000; rule-decided positions never sent to the engine; repetition judged on the replayed game; an illegal reported best move and an illegal played move each fail; evaluation from White's view; no-op answers nothing. \\
+\repopath{PositionAnalysisTests.cs} & The line in SAN, cut to the plies asked; White's view; a rejected move ends the line without failing; a mated position with no engine call; zero plies gives no line. \\
+\repopath{UciTranscriptTests.cs} & Recorded fixtures for depth, mate in one and a checkmated side to move; \texttt{info string} ignored; missing \texttt{bestmove} or \texttt{score} rejected. \\
+\repopath{CentipawnMathTests.cs} & The loss is clamped to the range 0 to 1000. \\
+\repopath{StockfishLocatorTests.cs} & A configured path is used when it exists and is never replaced by \texttt{PATH}; the first match on \texttt{PATH} wins; nothing found gives no binary. \\
+\repopath{ProcessUciEngineTests.cs} with \repopath{FakeUciBinary.cs} & Healthy handshake and search; silent handshake times out; the retry window fails at once and then a fresh process is tried, on a manual clock; an exiting binary; a file that cannot run; a hung search is killed and the next starts fresh; caller cancellation is not a failure; the probe. Marked \texttt{UnixFact}, so they are skipped on Windows. \\
+\repopath{AnalysisRegistrationTests.cs} & One engine serves both interfaces and is disposed once; no binary gives the no-op for both; an analyzer that cannot look at one position gives no analysis. \\
+\repopath{MoveQualityRegistrationTests.cs} & Absent is Healthy; a broken binary is Degraded and never Unhealthy; a working binary is available; a silent binary is Degraded after the configured handshake timeout. \\
+\repopath{StockfishIntegrationTests.cs} & Against a real binary (marked \texttt{StockfishFact}): a move that allows mate loses at least 500; the mate is the best move; the start position is within $\pm 150$; the probe completes; a rule-drawn position scores 0; a cancelled search is followed by a working one. \\
+\repopath{MoveQualityPipelineTests.cs} & Every move of a finished game is annotated; a no-op or unavailable analyzer writes nothing and is never called; a failing game is skipped; cancellation is not swallowed. \\
+\repopath{GameReportTests.cs} & A report without engine scores has no centipawn figures; a report waits while moves are unscored; an engine failure once gives a report without lines and the engine is not asked again. \\
+\repopath{StatusReporterTests.cs} & \texttt{absent} is not reported as healthy; other verdicts pass through unchanged. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The real-engine tests are skipped unless \texttt{STOCKFISH\_PATH} is set. The \texttt{build and test} job in
+\repopath{.github/workflows/ci.yml} installs the \texttt{stockfish} package and sets \texttt{STOCKFISH\_PATH} to
+\texttt{/usr/games/\allowbreak stockfish}, so they run in CI. \repopath{docs/TESTING.md} describes the same arrangement.
+
+\paragraph{Gaps.} No test runs concurrent callers against \texttt{ProcessUciEngine}. The handshake, kill and retry tests run
+only on POSIX systems. Nothing in the suite checks that a configured but missing path reads differently from an unset one.
+
+% ----------------------------------------------------------------------------
+\subsection{Observations for reviewers}
+\label{sec:analysis-observations}
+
+These are facts about the current code that a reviewer should weigh. None is a defect in the tests.
+
+\begin{enumerate}
+\item \textbf{Resolution happens at start-up.} The binary is searched for once, while the host is built. Installing Stockfish
+or fixing \texttt{Analysis:StockfishPath} needs a restart of the API to take effect.
+\item \textbf{Absent does not say why.} A configured path that does not exist and an unset path with no binary on \texttt{PATH}
+both report ``absent --- move quality disabled''. The \texttt{docs/TROUBLESHOOTING.md} advice to check the path is the only
+hint.
+\item \textbf{A zero retry delay disables the back-off.} With \texttt{RetryAfterSeconds} set to 0, every call after a
+failure tries a fresh process at once.
+\item \textbf{Queued time is not timed out.} A call that waits behind others is not cut off by its own search timeout. The
+wait is bounded by the queue length times \texttt{SearchTimeoutSeconds}, and with two game workers the queue is short.
+\item \textbf{Start-up check, not a running check.} \texttt{MoveQualityService} looks at availability once, at start. An
+engine that is absent at start never gets a timer until the API restarts.
+\item \textbf{Rule-decided positions inside a game.} \texttt{AnalyzeAsync} has no best move for a rule-decided position and throws
+when one comes before a played move. The arena ends a game at such a position before asking for a move
+(\repopath{src/Chess.Api/Games/GameRun.cs}), so this arises only for stored games the arena did not produce.
+\end{enumerate}
